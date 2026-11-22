@@ -66,13 +66,13 @@ typedef enum {
 #define RIGHT_MOTOR_SIGN     1
 
 // Giá trị khởi điểm, chỉnh lại theo khung xe, motor và mức pin.
-#define REACT_ANGLE_DEG      0.3f
-#define BALANCE_TRIM_DEG     -2.0f
+#define REACT_ANGLE_DEG      0.0f
+#define BALANCE_TRIM_DEG     -0.39f
 // Đặt PWM tối đa mỗi khi bộ điều khiển yêu cầu motor quay.
 #define MOTOR_LIMIT        1000
-#define KP                 (0.12f * MOTOR_LIMIT / 3.0f)
+#define KP                 45.0f
 #define KI                  0.0f
-#define KD                  0.95f
+#define KD                  1.5f
 #define INTEGRAL_LIMIT     50.0f
 #define PWM_PRESCALER        3U
 #define PWM_PERIOD         999U
