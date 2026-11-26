@@ -39,21 +39,21 @@ typedef enum {
 /* USER CODE BEGIN PD */
 
 // Góc đặt và ngưỡng chuyển chế độ
-#define BALANCE_TRIM_DEG     -1.7f
-#define REACT_ANGLE_DEG       0.0f
+#define BALANCE_TRIM_DEG     -1.5f
+#define REACT_ANGLE_DEG       0.5f
 #define RELEASE_ANGLE_DEG     0.4f
-#define TWO_WHEEL_ANGLE_DEG   2.0f
-#define WHEEL_SWITCH_MS       300U
+#define TWO_WHEEL_ANGLE_DEG   5.0f
+#define WHEEL_SWITCH_MS       100U
 
 // PID một bánh
-#define KP_ONE               70.0f
+#define KP_ONE               100.0f
 #define KI_ONE                0.0f
-#define KD_ONE                2.0f
+#define KD_ONE                3.3f
 
 // PID hai bánh: chỉnh riêng ba dòng này
-#define KP_TWO               50.0f
+#define KP_TWO               100.0f
 #define KI_TWO                0.0f
-#define KD_TWO                1.7f
+#define KD_TWO                3.3f
 
 #define MOTOR_LIMIT          1000
 #define INTEGRAL_LIMIT       50.0f
