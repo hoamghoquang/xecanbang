@@ -41,8 +41,8 @@ typedef enum {
 
 // Góc đặt và ngưỡng chuyển chế độ
 #define BALANCE_TRIM_DEG -1.5f
-#define REACT_ANGLE_DEG 0.5f
-#define RELEASE_ANGLE_DEG 0.4f
+#define REACT_ANGLE_DEG 0.4f
+#define RELEASE_ANGLE_DEG 0.3f
 #define TWO_WHEEL_ANGLE_DEG 5.0f
 #define FALL_ANGLE_DEG                                                         \
   25.0f // Lệch quá ngưỡng này -> tạm nghỉ rồi bật dậy bằng PID
@@ -77,13 +77,13 @@ typedef enum {
 #error "Wait and standup timeout durations must be positive"
 #endif
 
-// PID một bánh (lệch < TWO_WHEEL_ANGLE_DEG)
-#define KP_ONE 100.0f
+// PID một bánh (lệch < TWO_WHEEL_ANGLE_DEG) - khớp lực với bộ 2 bánh (~2x)
+#define KP_ONE 90.0f
 #define KI_ONE 0.0f
-#define KD_ONE 3.3f
+#define KD_ONE 3.8f
 
-// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG)
-#define KP_TWO 55.0f
+// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG) - khớp mượt với PID bật dậy
+#define KP_TWO 45.0f
 #define KI_TWO 0.0f
 #define KD_TWO 2.0f
 
@@ -112,28 +112,32 @@ typedef enum {
 #define MPU_ACCEL_XOUT_H 0x3BU
 #define MPU_GYRO_SCALE 65.5f
 
-// Điều khiển Bluetooth
+// Điều khiển Bluetooth (HC-05: TXD -> PA3, RXD -> PA2, 9600 baud)
 #define BT_BAUD_RATE 9600U
-#define BT_TIMEOUT_MS 500U
-#define DRIVE_TILT_DEG 1.0f
-#define DRIVE_TILT_RATE 2.0f
+#define BT_TIMEOUT_MS 1000U
+#define DRIVE_TILT_DEG 2.5f
+#define DRIVE_TILT_RATE 8.0f
 #define DRIVE_SIGN -1.0f
-#define TURN_PWM_MAX 60.0f
-#define TURN_PWM_RATE 200.0f
+#define TURN_PWM_MAX 220.0f
+#define TURN_PWM_RATE 600.0f
 #define TURN_SIGN 1.0f
-#define DRIVE_ABORT_ANGLE 8.0f
-#define DRIVE_ABORT_RATE 60.0f
-#define BALANCE_RESERVE_PWM 850.0f
+#define DRIVE_ABORT_ANGLE 15.0f
+#define DRIVE_ABORT_RATE 120.0f
+#define BALANCE_RESERVE_PWM 900.0f
 
-// LED báo kết nối Bluetooth (PC13 trên Blue Pill, mức LOW là sáng)
+// LED báo kết nối Bluetooth trên PC13 (tích cực mức CAO: SET = sáng, RESET = tắt)
 // Nếu nối chân STATE của HC-05 vào PA4 thì vừa kết nối là nháy ngay;
-// nếu chỉ nối 4 dây (không nối STATE) thì tự nhận khi có dữ liệu Bluetooth.
+// nếu chỉ nối 4 dây (không nối STATE) thì tự nhận khi có lệnh Bluetooth hợp lệ.
 #define BT_STATE_PORT GPIOA
 #define BT_STATE_PIN GPIO_PIN_4
 #define BT_LED_PORT GPIOC
 #define BT_LED_PIN GPIO_PIN_13
-#define BT_LED_BLINK_MS 250U
-#define BT_CONNECTED_TIMEOUT_MS 5000U
+#define BT_LED_ACTIVE_LOW 0 // 0 = mức CAO (HIGH) sáng, 1 = mức THẤP (LOW) sáng
+#define BT_LED_ON_STATE (BT_LED_ACTIVE_LOW ? GPIO_PIN_RESET : GPIO_PIN_SET)
+#define BT_LED_OFF_STATE (BT_LED_ACTIVE_LOW ? GPIO_PIN_SET : GPIO_PIN_RESET)
+#define BT_LED_BLINK_MS 100U          // Tốc độ nháy khi đang kết nối (ms)
+#define BT_LED_CONNECT_BLINK_MS 1000U // Nháy trong 1 giây rồi sáng xanh luôn
+#define BT_CONNECTED_TIMEOUT_MS 2000U
 
 // PA0 = PWM trái, PA1 = PWM phải
 // PB12/PB13 = chiều trái, PB14/PB15 = chiều phải
@@ -167,6 +171,7 @@ volatile uint32_t soByteBluetooth;
 volatile uint32_t soLoiBluetooth;
 volatile uint32_t lastBluetoothMs;
 volatile uint32_t lastBluetoothRxMs;
+volatile uint32_t soLenhBluetoothHopLe;
 volatile uint8_t daKetNoiBluetooth;
 volatile float gocDat = BALANCE_TRIM_DEG;
 volatile float nghiengDieuKhien;
@@ -192,6 +197,7 @@ static uint32_t lastControlMs;
 static bool btWasConnected;
 static bool btLedOn;
 static uint32_t btLedLastMs;
+static uint32_t btConnectedSinceMs;
 /* USER CODE END PV */
 
 void SystemClock_Config(void);
@@ -470,8 +476,10 @@ static void Bluetooth_Receive(uint8_t data) {
   case 'H':
   case 'J':
   case 'S':
+    ++soLenhBluetoothHopLe;
+    lastBluetoothRxMs = HAL_GetTick();
     if (trangThai == BALANCE_RUNNING) {
-      lastBluetoothMs = HAL_GetTick();
+      lastBluetoothMs = lastBluetoothRxMs;
       lenhBluetooth = (char)data;
     }
     break;
@@ -492,7 +500,6 @@ void USART2_IRQHandler(void) {
       lenhBluetooth = 'S';
     } else {
       ++soByteBluetooth;
-      lastBluetoothRxMs = HAL_GetTick();
       Bluetooth_Receive(data);
     }
   }
@@ -524,8 +531,8 @@ static void Bluetooth_Init(void) {
   pin.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(BT_STATE_PORT, &pin);
 
-  // LED PC13 trên Blue Pill (mức LOW là sáng, ban đầu tắt).
-  HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_SET);
+  // LED PC13 (tích cực mức CAO, ban đầu tắt).
+  HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_OFF_STATE);
   pin.Pin = BT_LED_PIN;
   pin.Mode = GPIO_MODE_OUTPUT_PP;
   pin.Pull = GPIO_NOPULL;
@@ -549,36 +556,48 @@ static void Bluetooth_Init(void) {
 static void Bluetooth_UpdateLed(uint32_t now) {
   uint32_t interruptMask = __get_PRIMASK();
   __disable_irq();
-  uint32_t rxCount = soByteBluetooth;
+  uint32_t validCount = soLenhBluetoothHopLe;
   uint32_t rxMs = lastBluetoothRxMs;
   __set_PRIMASK(interruptMask);
 
   bool stateHigh =
       HAL_GPIO_ReadPin(BT_STATE_PORT, BT_STATE_PIN) == GPIO_PIN_SET;
-  bool rxActive = rxCount > 0U && (now - rxMs < BT_CONNECTED_TIMEOUT_MS);
+  bool rxActive = validCount > 0U && (now - rxMs < BT_CONNECTED_TIMEOUT_MS);
   bool connected = stateHigh || rxActive;
   daKetNoiBluetooth = connected ? 1U : 0U;
 
   if (!connected) {
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_SET);
+    // Chưa kết nối / mất kết nối -> tắt đèn PC13.
+    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_OFF_STATE);
     btLedOn = false;
     btWasConnected = false;
     return;
   }
 
   if (!btWasConnected) {
+    // Vừa kết nối -> nháy nhanh trong BT_LED_CONNECT_BLINK_MS.
     btWasConnected = true;
+    btConnectedSinceMs = now;
     btLedOn = true;
     btLedLastMs = now;
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_ON_STATE);
     return;
   }
 
-  if (now - btLedLastMs >= BT_LED_BLINK_MS) {
-    btLedLastMs = now;
-    btLedOn = !btLedOn;
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN,
-                      btLedOn ? GPIO_PIN_RESET : GPIO_PIN_SET);
+  if (now - btConnectedSinceMs < BT_LED_CONNECT_BLINK_MS) {
+    if (now - btLedLastMs >= BT_LED_BLINK_MS) {
+      btLedLastMs = now;
+      btLedOn = !btLedOn;
+      HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN,
+                        btLedOn ? BT_LED_ON_STATE : BT_LED_OFF_STATE);
+    }
+    return;
+  }
+
+  // Kết nối thành công ổn định -> sáng xanh PC13 luôn.
+  if (!btLedOn) {
+    btLedOn = true;
+    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_ON_STATE);
   }
 }
 
