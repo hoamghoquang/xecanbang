@@ -1,20 +1,20 @@
 /* USER CODE BEGIN Header */
 /**
- ******************************************************************************
- * @file           : main.c
- * @brief          : Main program body
- ******************************************************************************
- * @attention
- *
- * Copyright (c) 2026 STMicroelectronics.
- * All rights reserved.
- *
- * This software is licensed under terms that can be found in the LICENSE file
- * in the root directory of this software component.
- * If no LICENSE file comes with this software, it is provided AS-IS.
- *
- ******************************************************************************
- */
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
 /* USER CODE END Header */
 
 #include "main.h"
@@ -33,112 +33,81 @@ typedef enum {
   BALANCE_LOOP_LATE = 4,
   BALANCE_INIT_ERROR = 5,
   BALANCE_PAUSED = 6,
-  BALANCE_STANDING_UP = 7
+  BALANCE_KICKING = 7
 } BalanceStatus;
 /* USER CODE END PTD */
 
 /* USER CODE BEGIN PD */
 
 // Góc đặt và ngưỡng chuyển chế độ
-#define BALANCE_TRIM_DEG -1.5f
-#define REACT_ANGLE_DEG 0.5f
-#define RELEASE_ANGLE_DEG 0.4f
-#define TWO_WHEEL_ANGLE_DEG 5.0f
-#define FALL_ANGLE_DEG                                                         \
-  25.0f // Lệch quá ngưỡng này -> tạm nghỉ rồi bật dậy bằng PID
-#define PAUSE_DURATION_MS                                                      \
-  1000U // Thời gian chờ xe nằm yên trước khi bật dậy (ms)
-#define WHEEL_SWITCH_MS 100U
-
-#define MOTOR_LIMIT 1000
-#define INTEGRAL_LIMIT 50.0f
-
-// PID bật dậy 2 bánh (lấy đà ngược ngắn -> đảo chiều bật bằng PID vòng kín)
-#define STANDUP_BACKSWING_MS 180U // Thời gian lấy đà ngược (ms), đặt 0 để tắt
-#define STANDUP_BACKSWING_PWM 650 // PWM lấy đà ngược (0..MOTOR_LIMIT)
-#define KP_STANDUP 45.0f          // Lực dựng xe theo góc lệch
-#define KI_STANDUP 0.0f           // Để 0 khi mới chỉnh, tăng nhẹ nếu nằm lì
-#define KD_STANDUP 2.0f           // Hãm đà khi xe lên gần 0° để không lật ngược
-#define STANDUP_PWM_LIMIT 1000 // Giới hạn PWM khi bật dậy (1..MOTOR_LIMIT)
-#define STANDUP_INTEGRAL_LIMIT 300.0f
-#define STANDUP_DONE_ANGLE                                                     \
-  5.0f // Góc <= 5° và tốc độ <= 80°/s -> chuyển về cân bằng
-#define STANDUP_DONE_RATE 80.0f
-#define STANDUP_TIMEOUT_MS 1500U // Quá 1.5s chưa dựng được -> nghỉ rồi thử lại
-#define STANDUP_FILTER_TAU_S                                                   \
-  0.80f // Tin gyro hơn lúc bật dậy để tránh nhiễu gia tốc
-
-#if STANDUP_PWM_LIMIT < 1 || STANDUP_PWM_LIMIT > MOTOR_LIMIT
-#error "STANDUP_PWM_LIMIT must be between 1 and MOTOR_LIMIT"
+#define BALANCE_TRIM_DEG     -1.5f
+#define REACT_ANGLE_DEG       0.5f
+#define RELEASE_ANGLE_DEG     0.4f
+#define PAUSE_ANGLE_DEG       5.0f
+#define PAUSE_DURATION_MS     1000U  // Thời gian chờ trước mỗi cú giật (ms)
+#define KICK_PWM_PERCENT       100   // PWM cấp cho mỗi bánh khi giật (1..100%)
+#define KICK_DURATION_MS       90U  // Thời gian cấp PWM cho cả hai bánh (ms)
+#define KICK_SIGN               1
+#if KICK_PWM_PERCENT < 1 || KICK_PWM_PERCENT > 100
+#error "KICK_PWM_PERCENT must be between 1 and 100"
 #endif
-#if PAUSE_DURATION_MS < 1 || STANDUP_TIMEOUT_MS < 1
-#error "Wait and standup timeout durations must be positive"
+#if PAUSE_DURATION_MS < 1 || KICK_DURATION_MS < 1
+#error "Wait and kick durations must be positive"
 #endif
+#define WHEEL_SWITCH_MS       100U
 
-// PID một bánh (lệch < TWO_WHEEL_ANGLE_DEG)
-#define KP_ONE 100.0f
-#define KI_ONE 0.0f
-#define KD_ONE 3.3f
+// PID một bánh
+#define KP_ONE               100.0f
+#define KI_ONE                0.0f
+#define KD_ONE                3.3f
 
-// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG)
-#define KP_TWO 55.0f
-#define KI_TWO 0.0f
-#define KD_TWO 2.0f
+#define MOTOR_LIMIT          1000
+#define INTEGRAL_LIMIT       50.0f
 
 // Vòng điều khiển và bộ lọc góc
-#define CONTROL_PERIOD_MS 5U
-#define CONTROL_MAX_LATE_MS 15U
-#define MPU_READ_TIMEOUT_MS 4U
-#define FILTER_TAU_S 0.20f
+#define CONTROL_PERIOD_MS     5U
+#define CONTROL_MAX_LATE_MS  15U
+#define MPU_READ_TIMEOUT_MS   4U
+#define FILTER_TAU_S          0.20f
 #define MPU_MOUNT_OFFSET_DEG 180.0f
 
 // Chiều điều khiển và chiều lắp motor
-#define CONTROL_SIGN 1.0f
-#define LEFT_MOTOR_SIGN 1
-#define RIGHT_MOTOR_SIGN 1
+#define CONTROL_SIGN          1.0f
+#define LEFT_MOTOR_SIGN       1
+#define RIGHT_MOTOR_SIGN      1
 
 // MPU6050
-#define RAD_TO_DEG 57.2957795f
-#define MPU_ADDR_AD0_LOW (0x68U << 1)
-#define MPU_ADDR_AD0_HIGH (0x69U << 1)
-#define MPU_WHO_AM_I 0x75U
-#define MPU_PWR_MGMT_1 0x6BU
-#define MPU_SMPLRT_DIV 0x19U
-#define MPU_CONFIG 0x1AU
-#define MPU_GYRO_CONFIG 0x1BU
-#define MPU_ACCEL_CONFIG 0x1CU
-#define MPU_ACCEL_XOUT_H 0x3BU
-#define MPU_GYRO_SCALE 65.5f
+#define RAD_TO_DEG           57.2957795f
+#define MPU_ADDR_AD0_LOW     (0x68U << 1)
+#define MPU_ADDR_AD0_HIGH    (0x69U << 1)
+#define MPU_WHO_AM_I         0x75U
+#define MPU_PWR_MGMT_1       0x6BU
+#define MPU_SMPLRT_DIV       0x19U
+#define MPU_CONFIG           0x1AU
+#define MPU_GYRO_CONFIG      0x1BU
+#define MPU_ACCEL_CONFIG     0x1CU
+#define MPU_ACCEL_XOUT_H     0x3BU
+#define MPU_GYRO_SCALE       65.5f
 
 // Điều khiển Bluetooth
-#define BT_BAUD_RATE 9600U
-#define BT_TIMEOUT_MS 500U
-#define DRIVE_TILT_DEG 1.0f
-#define DRIVE_TILT_RATE 2.0f
-#define DRIVE_SIGN -1.0f
-#define TURN_PWM_MAX 60.0f
-#define TURN_PWM_RATE 200.0f
-#define TURN_SIGN 1.0f
-#define DRIVE_ABORT_ANGLE 8.0f
-#define DRIVE_ABORT_RATE 60.0f
-#define BALANCE_RESERVE_PWM 850.0f
-
-// LED báo kết nối Bluetooth (PC13 trên Blue Pill, mức LOW là sáng)
-// Nếu nối chân STATE của HC-05 vào PA4 thì vừa kết nối là nháy ngay;
-// nếu chỉ nối 4 dây (không nối STATE) thì tự nhận khi có dữ liệu Bluetooth.
-#define BT_STATE_PORT GPIOA
-#define BT_STATE_PIN GPIO_PIN_4
-#define BT_LED_PORT GPIOC
-#define BT_LED_PIN GPIO_PIN_13
-#define BT_LED_BLINK_MS 250U
-#define BT_CONNECTED_TIMEOUT_MS 5000U
+#define BT_BAUD_RATE         9600U
+#define BT_TIMEOUT_MS         500U
+#define DRIVE_TILT_DEG          1.0f
+#define DRIVE_TILT_RATE         2.0f
+#define DRIVE_SIGN             -1.0f
+#define TURN_PWM_MAX           60.0f
+#define TURN_PWM_RATE         200.0f
+#define TURN_SIGN               1.0f
+#define DRIVE_ABORT_ANGLE       8.0f
+#define DRIVE_ABORT_RATE       60.0f
+#define BALANCE_RESERVE_PWM   850.0f
 
 // PA0 = PWM trái, PA1 = PWM phải
 // PB12/PB13 = chiều trái, PB14/PB15 = chiều phải
-#define PWM_PRESCALER 3U
-#define PWM_PERIOD 999U
-#define MOTOR_INPUT_PINS (GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15)
-#define MOTOR_ENABLE_PINS (GPIO_PIN_0 | GPIO_PIN_1)
+#define PWM_PRESCALER         3U
+#define PWM_PERIOD          999U
+#define MOTOR_INPUT_PINS    (GPIO_PIN_12 | GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15)
+#define MOTOR_ENABLE_PINS   (GPIO_PIN_0 | GPIO_PIN_1)
 
 /* USER CODE END PD */
 
@@ -164,8 +133,6 @@ volatile char lenhBluetooth = 'S';
 volatile uint32_t soByteBluetooth;
 volatile uint32_t soLoiBluetooth;
 volatile uint32_t lastBluetoothMs;
-volatile uint32_t lastBluetoothRxMs;
-volatile uint8_t daKetNoiBluetooth;
 volatile float gocDat = BALANCE_TRIM_DEG;
 volatile float nghiengDieuKhien;
 volatile float lenhQuay;
@@ -177,9 +144,7 @@ volatile uint32_t thoiGianDungMs;
 
 static uint16_t mpuAddress;
 volatile uint32_t demLanGiat;
-static uint32_t standupSinceMs;
-static float standupIntegral;
-static int8_t standupLiftDir;
+static uint32_t kickSinceMs;
 static uint32_t pausedSinceMs;
 static bool seedAngle;
 static int8_t correctionSide = 0;
@@ -187,9 +152,6 @@ static bool balanceWithLeft = true;
 static uint32_t lastWheelSwitchMs;
 static float integralPWM;
 static uint32_t lastControlMs;
-static bool btWasConnected;
-static bool btLedOn;
-static uint32_t btLedLastMs;
 /* USER CODE END PV */
 
 void SystemClock_Config(void);
@@ -203,7 +165,8 @@ static void Bluetooth_Init(void);
 /* USER CODE END PFP */
 
 /* USER CODE BEGIN 0 */
-static float WrapAngle(float angle) {
+static float WrapAngle(float angle)
+{
   while (angle > 180.0f) {
     angle -= 360.0f;
   }
@@ -213,7 +176,8 @@ static float WrapAngle(float angle) {
   return angle;
 }
 
-static void Motor_Stop(void) {
+static void Motor_Stop(void)
+{
   __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 0U);
   __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, 0U);
   htim2.Instance->EGR = TIM_EGR_UG;
@@ -227,12 +191,14 @@ static void Motor_Stop(void) {
 
 static void Motor_SetWheel(int16_t command, int sign, uint32_t channel,
                            uint16_t pin1, uint16_t pin2,
-                           volatile int16_t *previous) {
+                           volatile int16_t *previous)
+{
   if (command == 0 && *previous == 0) {
     return;
   }
 
-  if (command == 0 || (command > 0 && *previous < 0) ||
+  if (command == 0 ||
+      (command > 0 && *previous < 0) ||
       (command < 0 && *previous > 0)) {
     // Khi đảo chiều, ngắt PWM bánh này trong một chu kỳ điều khiển.
     __HAL_TIM_SET_COMPARE(&htim2, channel, 0U);
@@ -244,7 +210,7 @@ static void Motor_SetWheel(int16_t command, int sign, uint32_t channel,
 
   if (*previous == 0) {
     uint32_t highPin = command * sign > 0 ? pin1 : pin2;
-    uint32_t lowPin = command * sign > 0 ? pin2 : pin1;
+    uint32_t lowPin  = command * sign > 0 ? pin2 : pin1;
 
     GPIOB->BSRR = (lowPin << 16U) | highPin;
   }
@@ -256,17 +222,20 @@ static void Motor_SetWheel(int16_t command, int sign, uint32_t channel,
   *previous = command;
 }
 
-static void Motor_SetLeft(int16_t command) {
-  Motor_SetWheel(command, LEFT_MOTOR_SIGN, TIM_CHANNEL_1, GPIO_PIN_12,
-                 GPIO_PIN_13, &lenhTrai);
+static void Motor_SetLeft(int16_t command)
+{
+  Motor_SetWheel(command, LEFT_MOTOR_SIGN, TIM_CHANNEL_1,
+                 GPIO_PIN_12, GPIO_PIN_13, &lenhTrai);
 }
 
-static void Motor_SetRight(int16_t command) {
-  Motor_SetWheel(command, RIGHT_MOTOR_SIGN, TIM_CHANNEL_2, GPIO_PIN_14,
-                 GPIO_PIN_15, &lenhPhai);
+static void Motor_SetRight(int16_t command)
+{
+  Motor_SetWheel(command, RIGHT_MOTOR_SIGN, TIM_CHANNEL_2,
+                 GPIO_PIN_14, GPIO_PIN_15, &lenhPhai);
 }
 
-static void UpdateCorrectionSide(float error) {
+static void UpdateCorrectionSide(float error)
+{
   int8_t side = correctionSide;
 
   if (error >= REACT_ANGLE_DEG) {
@@ -280,7 +249,8 @@ static void UpdateCorrectionSide(float error) {
   correctionSide = side;
 }
 
-static void Motor_Set(int16_t common, int16_t turn, float error) {
+static void Motor_Set(int16_t common, int16_t turn)
+{
   // Đổi lượt theo thời gian, không chặn vòng PID 5 ms.
   uint32_t periods = (HAL_GetTick() - lastWheelSwitchMs) / WHEEL_SWITCH_MS;
   lastWheelSwitchMs += periods * WHEEL_SWITCH_MS;
@@ -289,31 +259,32 @@ static void Motor_Set(int16_t common, int16_t turn, float error) {
     balanceWithLeft = !balanceWithLeft;
   }
 
-  if (fabsf(error) >= TWO_WHEEL_ANGLE_DEG) {
-    Motor_SetLeft((int16_t)(common + turn));
-    Motor_SetRight((int16_t)(common - turn));
-  } else if (balanceWithLeft) {
-    // Ngắt bánh nghỉ trước khi cấp PWM cho bánh đến lượt.
+  // Ngắt bánh nghỉ trước khi cấp PWM cho bánh đến lượt.
+  if (balanceWithLeft) {
     Motor_SetRight(0);
-    Motor_SetLeft((int16_t)(common + turn));
+    Motor_SetLeft(common + turn);
   } else {
     Motor_SetLeft(0);
-    Motor_SetRight((int16_t)(common - turn));
+    Motor_SetRight(common - turn);
   }
 
   lenhMotor = common;
 }
 
-static bool MPU_Write(uint8_t reg, uint8_t value) {
-  return HAL_I2C_Mem_Write(&hi2c1, mpuAddress, reg, I2C_MEMADD_SIZE_8BIT,
+static bool MPU_Write(uint8_t reg, uint8_t value)
+{
+  return HAL_I2C_Mem_Write(&hi2c1, mpuAddress, reg,
+                           I2C_MEMADD_SIZE_8BIT,
                            &value, 1U, 20U) == HAL_OK;
 }
 
-static int16_t ReadSigned16(const uint8_t *bytes) {
+static int16_t ReadSigned16(const uint8_t *bytes)
+{
   return (int16_t)(((uint16_t)bytes[0] << 8U) | bytes[1]);
 }
 
-static bool MPU_Read(float *angle, float *rate) {
+static bool MPU_Read(float *angle, float *rate)
+{
   uint8_t raw[10];
 
   if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET ||
@@ -343,7 +314,8 @@ static bool MPU_Read(float *angle, float *rate) {
   return true;
 }
 
-static bool MPU_Init(void) {
+static bool MPU_Init(void)
+{
   uint8_t id;
   HAL_Delay(100U);
 
@@ -355,16 +327,18 @@ static bool MPU_Init(void) {
     }
   }
 
-  if (HAL_I2C_Mem_Read(&hi2c1, mpuAddress, MPU_WHO_AM_I, I2C_MEMADD_SIZE_8BIT,
-                       &id, 1U, 20U) != HAL_OK ||
+  if (HAL_I2C_Mem_Read(&hi2c1, mpuAddress, MPU_WHO_AM_I,
+                       I2C_MEMADD_SIZE_8BIT, &id, 1U, 20U) != HAL_OK ||
       id != 0x68U || !MPU_Write(MPU_PWR_MGMT_1, 0x80U)) {
     return false;
   }
 
   HAL_Delay(100U);
 
-  if (!MPU_Write(MPU_PWR_MGMT_1, 0x01U) || !MPU_Write(MPU_CONFIG, 0x03U) ||
-      !MPU_Write(MPU_SMPLRT_DIV, 0x03U) || !MPU_Write(MPU_GYRO_CONFIG, 0x08U) ||
+  if (!MPU_Write(MPU_PWR_MGMT_1, 0x01U) ||
+      !MPU_Write(MPU_CONFIG, 0x03U) ||
+      !MPU_Write(MPU_SMPLRT_DIV, 0x03U) ||
+      !MPU_Write(MPU_GYRO_CONFIG, 0x08U) ||
       !MPU_Write(MPU_ACCEL_CONFIG, 0x00U)) {
     return false;
   }
@@ -373,11 +347,13 @@ static bool MPU_Init(void) {
   return true;
 }
 
-static float Clamp(float value, float limit) {
+static float Clamp(float value, float limit)
+{
   return fmaxf(-limit, fminf(value, limit));
 }
 
-static void Bluetooth_Clear(void) {
+static void Bluetooth_Clear(void)
+{
   uint32_t interruptMask = __get_PRIMASK();
   __disable_irq();
   lenhBluetooth = 'S';
@@ -388,12 +364,14 @@ static void Bluetooth_Clear(void) {
   gocDat = BALANCE_TRIM_DEG;
 }
 
-static float Approach(float current, float target, float maximumStep) {
+static float Approach(float current, float target, float maximumStep)
+{
   return current + Clamp(target - current, maximumStep);
 }
 
 static void Bluetooth_Update(float dt, float angle, float rate,
-                             float baseDemand) {
+                             float baseDemand)
+{
   uint32_t interruptMask = __get_PRIMASK();
   __disable_irq();
   char command = lenhBluetooth;
@@ -414,75 +392,48 @@ static void Bluetooth_Update(float dt, float angle, float rate,
 
   if (HAL_GetTick() - receivedMs < BT_TIMEOUT_MS) {
     switch (command) {
-    case 'F':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
-      break;
-    case 'B':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
-      break;
-    case 'L':
-      turnTarget = -TURN_SIGN * TURN_PWM_MAX;
-      break;
-    case 'R':
-      turnTarget = TURN_SIGN * TURN_PWM_MAX;
-      break;
-    case 'G':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
-      turnTarget = -TURN_SIGN * TURN_PWM_MAX;
-      break;
-    case 'I':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
-      turnTarget = TURN_SIGN * TURN_PWM_MAX;
-      break;
-    case 'H':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
-      turnTarget = -TURN_SIGN * TURN_PWM_MAX;
-      break;
-    case 'J':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
-      turnTarget = TURN_SIGN * TURN_PWM_MAX;
-      break;
-    default:
-      break;
+      case 'F': driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG; break;
+      case 'B': driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG; break;
+      case 'L': turnTarget = -TURN_SIGN * TURN_PWM_MAX; break;
+      case 'R': turnTarget = TURN_SIGN * TURN_PWM_MAX; break;
+      default: break;
     }
   }
 
-  nghiengDieuKhien =
-      Approach(nghiengDieuKhien, driveTarget, DRIVE_TILT_RATE * dt);
+  nghiengDieuKhien = Approach(nghiengDieuKhien, driveTarget,
+                              DRIVE_TILT_RATE * dt);
   lenhQuay = Approach(lenhQuay, turnTarget, TURN_PWM_RATE * dt);
   gocDat = BALANCE_TRIM_DEG + nghiengDieuKhien;
 }
 
-static void Bluetooth_Receive(uint8_t data) {
+static void Bluetooth_Receive(uint8_t data)
+{
   if (data >= 'a' && data <= 'z') {
     data -= 'a' - 'A';
   }
 
   switch (data) {
-  case 'F':
-  case 'B':
-  case 'L':
-  case 'R':
-  case 'G':
-  case 'I':
-  case 'H':
-  case 'J':
-  case 'S':
-    if (trangThai == BALANCE_RUNNING) {
-      lastBluetoothMs = HAL_GetTick();
-      lenhBluetooth = (char)data;
-    }
-    break;
-  default:
-    break;
+    case 'F':
+    case 'B':
+    case 'L':
+    case 'R':
+    case 'S':
+      if (trangThai == BALANCE_RUNNING) {
+        lastBluetoothMs = HAL_GetTick();
+        lenhBluetooth = (char)data;
+      }
+      break;
+    default:
+      break;
   }
 }
 
-void USART2_IRQHandler(void) {
+void USART2_IRQHandler(void)
+{
   uint32_t status = USART2->SR;
 
-  if (status & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE | USART_SR_FE |
-                USART_SR_PE)) {
+  if (status & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE |
+                USART_SR_FE | USART_SR_PE)) {
     uint8_t data = (uint8_t)USART2->DR;
 
     if (status & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
@@ -490,17 +441,17 @@ void USART2_IRQHandler(void) {
       lenhBluetooth = 'S';
     } else {
       ++soByteBluetooth;
-      lastBluetoothRxMs = HAL_GetTick();
       Bluetooth_Receive(data);
     }
   }
 }
 
-static void Bluetooth_Init(void) {
+static void Bluetooth_Init(void)
+{
   __HAL_RCC_USART2_CLK_ENABLE();
-  __HAL_RCC_GPIOC_CLK_ENABLE();
 
-  MODIFY_REG(AFIO->MAPR, AFIO_MAPR_USART2_REMAP | AFIO_MAPR_SWJ_CFG,
+  MODIFY_REG(AFIO->MAPR,
+             AFIO_MAPR_USART2_REMAP | AFIO_MAPR_SWJ_CFG,
              AFIO_MAPR_SWJ_CFG_JTAGDISABLE);
 
   GPIO_InitTypeDef pin = {0};
@@ -515,25 +466,11 @@ static void Bluetooth_Init(void) {
   pin.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOA, &pin);
 
-  // Chân STATE của HC-05 (nối vào PA4; kéo xuống để nếu không nối luôn đọc
-  // LOW).
-  pin.Pin = BT_STATE_PIN;
-  pin.Mode = GPIO_MODE_INPUT;
-  pin.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(BT_STATE_PORT, &pin);
-
-  // LED PC13 trên Blue Pill (mức LOW là sáng, ban đầu tắt).
-  HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_SET);
-  pin.Pin = BT_LED_PIN;
-  pin.Mode = GPIO_MODE_OUTPUT_PP;
-  pin.Pull = GPIO_NOPULL;
-  pin.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(BT_LED_PORT, &pin);
-
   USART2->CR1 = 0U;
   USART2->CR2 = 0U;
   USART2->CR3 = 0U;
-  USART2->BRR = (HAL_RCC_GetPCLK1Freq() + BT_BAUD_RATE / 2U) / BT_BAUD_RATE;
+  USART2->BRR = (HAL_RCC_GetPCLK1Freq() + BT_BAUD_RATE / 2U) /
+                BT_BAUD_RATE;
 
   (void)USART2->SR;
   (void)USART2->DR;
@@ -541,109 +478,30 @@ static void Bluetooth_Init(void) {
   HAL_NVIC_SetPriority(USART2_IRQn, 3U, 0U);
   HAL_NVIC_EnableIRQ(USART2_IRQn);
 
-  USART2->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
+  USART2->CR1 = USART_CR1_UE | USART_CR1_TE |
+                USART_CR1_RE | USART_CR1_RXNEIE;
 }
 
-static void Bluetooth_UpdateLed(uint32_t now) {
-  uint32_t interruptMask = __get_PRIMASK();
-  __disable_irq();
-  uint32_t rxCount = soByteBluetooth;
-  uint32_t rxMs = lastBluetoothRxMs;
-  __set_PRIMASK(interruptMask);
-
-  bool stateHigh =
-      HAL_GPIO_ReadPin(BT_STATE_PORT, BT_STATE_PIN) == GPIO_PIN_SET;
-  bool rxActive = rxCount > 0U && (now - rxMs < BT_CONNECTED_TIMEOUT_MS);
-  bool connected = stateHigh || rxActive;
-  daKetNoiBluetooth = connected ? 1U : 0U;
-
-  if (!connected) {
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_SET);
-    btLedOn = false;
-    btWasConnected = false;
-    return;
-  }
-
-  if (!btWasConnected) {
-    btWasConnected = true;
-    btLedOn = true;
-    btLedLastMs = now;
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, GPIO_PIN_RESET);
-    return;
-  }
-
-  if (now - btLedLastMs >= BT_LED_BLINK_MS) {
-    btLedLastMs = now;
-    btLedOn = !btLedOn;
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN,
-                      btLedOn ? GPIO_PIN_RESET : GPIO_PIN_SET);
-  }
-}
-
-static void Standup_RunPID(uint32_t now, float dt, float angle, float rate) {
-  float error = WrapAngle(BALANCE_TRIM_DEG - angle);
-  if (fabsf(error) <= STANDUP_DONE_ANGLE && fabsf(rate) <= STANDUP_DONE_RATE) {
-    integralPWM = 0.0f;
-    standupIntegral = 0.0f;
-    correctionSide = 0;
-    lastWheelSwitchMs = now;
-    thoiGianDungMs = 0U;
-    trangThai = BALANCE_RUNNING;
-    return;
-  }
-
-  if (now - standupSinceMs >= STANDUP_TIMEOUT_MS) {
+static void Kick_UpdatePulse(uint32_t now)
+{
+  if (now - kickSinceMs >= KICK_DURATION_MS) {
     Motor_Stop();
-    standupIntegral = 0.0f;
     pausedSinceMs = now;
     thoiGianDungMs = 0U;
+    seedAngle = true;
     trangThai = BALANCE_PAUSED;
-    return;
   }
-
-  // Giai đoạn 1: lấy đà ngược ngắn để tạo mô-men phản lực mạnh gấp đôi khi đảo chiều.
-  if (STANDUP_BACKSWING_MS > 0U &&
-      (now - standupSinceMs) < STANDUP_BACKSWING_MS) {
-    int16_t backCmd = (int16_t)lroundf(
-        CONTROL_SIGN * (float)(-standupLiftDir * STANDUP_BACKSWING_PWM));
-    Motor_SetLeft(backCmd);
-    Motor_SetRight(backCmd);
-    lenhMotor = backCmd;
-    return;
-  }
-
-  float pd = KP_STANDUP * error - KD_STANDUP * rate;
-  float nextIntegral =
-      Clamp(standupIntegral + KI_STANDUP * error * dt, STANDUP_INTEGRAL_LIMIT);
-  float nextPWM = pd + nextIntegral;
-  if (fabsf(nextPWM) <= STANDUP_PWM_LIMIT || nextPWM * error < 0.0f) {
-    standupIntegral = nextIntegral;
-  }
-
-  float pwm = Clamp(pd + standupIntegral, (float)STANDUP_PWM_LIMIT);
-  int16_t command = (int16_t)lroundf(CONTROL_SIGN * pwm);
-  Motor_SetLeft(command);
-  Motor_SetRight(command);
-  lenhMotor = command;
 }
 
-static bool Balance_CanDrive(uint32_t now, float dt, float angle, float rate) {
-  float deviation = fabsf(WrapAngle(angle - BALANCE_TRIM_DEG));
-
-  if (trangThai == BALANCE_STANDING_UP) {
-    Standup_RunPID(now, dt, angle, rate);
-    return trangThai == BALANCE_RUNNING;
-  }
-
-  if (trangThai == BALANCE_RUNNING && deviation < FALL_ANGLE_DEG) {
-    return true;
-  }
-
-  if (trangThai == BALANCE_PAUSED && deviation <= STANDUP_DONE_ANGLE &&
-      fabsf(rate) <= STANDUP_DONE_RATE) {
-    lastWheelSwitchMs = now;
-    thoiGianDungMs = 0U;
-    trangThai = BALANCE_RUNNING;
+static bool Balance_CanDrive(uint32_t now, float angle)
+{
+  float magnitude = fabsf(angle);
+  if (magnitude < PAUSE_ANGLE_DEG) {
+    if (trangThai != BALANCE_RUNNING) {
+      lastWheelSwitchMs = now;
+      thoiGianDungMs = 0U;
+      trangThai = BALANCE_RUNNING;
+    }
     return true;
   }
 
@@ -652,7 +510,6 @@ static bool Balance_CanDrive(uint32_t now, float dt, float angle, float rate) {
     Motor_Stop();
     Bluetooth_Clear();
     integralPWM = 0.0f;
-    standupIntegral = 0.0f;
     correctionSide = 0;
     pausedSinceMs = now;
     thoiGianDungMs = 0U;
@@ -663,19 +520,21 @@ static bool Balance_CanDrive(uint32_t now, float dt, float angle, float rate) {
     return false;
   }
 
-  // Bắt đầu bật dậy: lấy đà ngược ngắn rồi chuyển sang PID 2 bánh vòng kín.
-  float startError = WrapAngle(BALANCE_TRIM_DEG - angle);
-  standupLiftDir = startError >= 0.0f ? 1 : -1;
-  standupSinceMs = now;
-  standupIntegral = 0.0f;
-  thoiGianDungMs = 0U;
+  int direction = angle > 0.0f ? -1 : 1;
+  int magnitudePWM = (int)(MOTOR_LIMIT * KICK_PWM_PERCENT / 100);
+  int16_t command = (int16_t)(direction * KICK_SIGN * magnitudePWM);
+  Motor_SetLeft(command);
+  Motor_SetRight(command);
+  htim2.Instance->EGR = TIM_EGR_UG;
+  lenhMotor = command;
+  kickSinceMs = HAL_GetTick();
   ++demLanGiat;
-  trangThai = BALANCE_STANDING_UP;
-  Standup_RunPID(now, dt, angle, rate);
-  return trangThai == BALANCE_RUNNING;
+  trangThai = BALANCE_KICKING;
+  return false;
 }
 
-static bool Balance_Update(float dt) {
+static bool Balance_Update(float dt)
+{
   float accelAngle;
   float rate;
   if (!MPU_Read(&accelAngle, &rate)) {
@@ -685,24 +544,19 @@ static bool Balance_Update(float dt) {
   float angle = accelAngle;
   if (!seedAngle) {
     float predicted = WrapAngle(gocX + rate * dt);
-    float tau =
-        trangThai == BALANCE_STANDING_UP ? STANDUP_FILTER_TAU_S : FILTER_TAU_S;
-    float correction = dt / (tau + dt);
-    angle =
-        WrapAngle(predicted + correction * WrapAngle(accelAngle - predicted));
+    float correction = dt / (FILTER_TAU_S + dt);
+    angle = WrapAngle(predicted + correction * WrapAngle(accelAngle - predicted));
   }
   seedAngle = false;
   gocX = angle;
   tocDoGocX = rate;
 
-  if (!Balance_CanDrive(HAL_GetTick(), dt, angle, rate)) {
+  if (!Balance_CanDrive(HAL_GetTick(), angle)) {
     return true;
   }
 
   float baseError = WrapAngle(BALANCE_TRIM_DEG - angle);
-  bool baseTwo = fabsf(baseError) >= TWO_WHEEL_ANGLE_DEG;
-  float baseDemand = (baseTwo ? KP_TWO : KP_ONE) * baseError -
-                     (baseTwo ? KD_TWO : KD_ONE) * rate + integralPWM;
+  float baseDemand = KP_ONE * baseError - KD_ONE * rate + integralPWM;
   Bluetooth_Update(dt, angle, rate, baseDemand);
 
   float error = WrapAngle(gocDat - angle);
@@ -710,17 +564,13 @@ static bool Balance_Update(float dt) {
 
   if (correctionSide == 0) {
     integralPWM = 0.0f;
-    Motor_Set(0, (int16_t)lroundf(lenhQuay), 0.0f);
+    Motor_Set(0, (int16_t)lroundf(lenhQuay));
     return true;
   }
 
-  bool two = fabsf(error) >= TWO_WHEEL_ANGLE_DEG;
-  float kp = two ? KP_TWO : KP_ONE;
-  float ki = two ? KI_TWO : KI_ONE;
-  float kd = two ? KD_TWO : KD_ONE;
-
-  float pd = kp * error - kd * rate;
-  float nextIntegral = Clamp(integralPWM + ki * error * dt, INTEGRAL_LIMIT);
+  float pd = KP_ONE * error - KD_ONE * rate;
+  float nextIntegral = Clamp(integralPWM + KI_ONE * error * dt,
+                             INTEGRAL_LIMIT);
   float nextPWM = pd + nextIntegral;
 
   if (fabsf(nextPWM) <= MOTOR_LIMIT || nextPWM * error < 0.0f) {
@@ -733,12 +583,13 @@ static bool Balance_Update(float dt) {
   float turnRoom = (float)MOTOR_LIMIT - fabsf((float)command);
   int16_t turn = (int16_t)lroundf(Clamp(lenhQuay, turnRoom));
 
-  Motor_Set(command, turn, error);
+  Motor_Set(command, turn);
   return true;
 }
 /* USER CODE END 0 */
 
-int main(void) {
+int main(void)
+{
   /* USER CODE BEGIN 1 */
   /* USER CODE END 1 */
 
@@ -782,10 +633,14 @@ int main(void) {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    Bluetooth_UpdateLed(HAL_GetTick());
+    if (trangThai == BALANCE_KICKING) {
+      uint32_t now = HAL_GetTick();
+      Kick_UpdatePulse(now);
+      lastControlMs = now;
+      continue;
+    }
 
-    if (trangThai != BALANCE_RUNNING && trangThai != BALANCE_PAUSED &&
-        trangThai != BALANCE_STANDING_UP) {
+    if (trangThai != BALANCE_RUNNING && trangThai != BALANCE_PAUSED) {
       Bluetooth_Clear();
 
       uint32_t now = HAL_GetTick();
@@ -824,8 +679,8 @@ int main(void) {
 
     BalanceStatus status = BALANCE_LOOP_LATE;
     if (elapsed <= CONTROL_MAX_LATE_MS) {
-      status = Balance_Update((float)elapsed * 0.001f) ? BALANCE_RUNNING
-                                                       : BALANCE_MPU_ERROR;
+      status = Balance_Update((float)elapsed * 0.001f) ?
+               BALANCE_RUNNING : BALANCE_MPU_ERROR;
     }
 
     if (status != BALANCE_RUNNING) {
@@ -837,7 +692,8 @@ int main(void) {
   /* USER CODE END 3 */
 }
 
-void SystemClock_Config(void) {
+void SystemClock_Config(void)
+{
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
@@ -865,7 +721,8 @@ void SystemClock_Config(void) {
   }
 }
 
-static void MX_I2C1_Init(void) {
+static void MX_I2C1_Init(void)
+{
   /* USER CODE BEGIN I2C1_Init 0 */
   __HAL_RCC_I2C1_CLK_ENABLE();
 
@@ -898,7 +755,8 @@ static void MX_I2C1_Init(void) {
   /* USER CODE END I2C1_Init 2 */
 }
 
-static void MX_TIM2_Init(void) {
+static void MX_TIM2_Init(void)
+{
   /* USER CODE BEGIN TIM2_Init 0 */
   __HAL_RCC_TIM2_CLK_ENABLE();
   /* USER CODE END TIM2_Init 0 */
@@ -950,7 +808,8 @@ static void MX_TIM2_Init(void) {
   /* USER CODE END TIM2_Init 2 */
 }
 
-static void MX_GPIO_Init(void) {
+static void MX_GPIO_Init(void)
+{
   GPIO_InitTypeDef GPIO_InitStruct = {0};
 
   /* USER CODE BEGIN MX_GPIO_Init_1 */
@@ -999,7 +858,8 @@ static void MX_GPIO_Init(void) {
 /* USER CODE BEGIN 4 */
 /* USER CODE END 4 */
 
-void Error_Handler(void) {
+void Error_Handler(void)
+{
   /* USER CODE BEGIN Error_Handler_Debug */
   __HAL_RCC_GPIOA_CLK_ENABLE();
   HAL_GPIO_WritePin(GPIOA, MOTOR_ENABLE_PINS, GPIO_PIN_RESET);
@@ -1020,7 +880,8 @@ void Error_Handler(void) {
 }
 
 #ifdef USE_FULL_ASSERT
-void assert_failed(uint8_t *file, uint32_t line) {
+void assert_failed(uint8_t *file, uint32_t line)
+{
   /* USER CODE BEGIN 6 */
   (void)file;
   (void)line;
