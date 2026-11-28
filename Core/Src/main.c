@@ -29,10 +29,11 @@
 typedef enum {
   BALANCE_STARTING = 0,
   BALANCE_RUNNING = 1,
-  BALANCE_FALLEN = 2,
   BALANCE_MPU_ERROR = 3,
   BALANCE_LOOP_LATE = 4,
-  BALANCE_INIT_ERROR = 5
+  BALANCE_INIT_ERROR = 5,
+  BALANCE_PAUSED = 6,
+  BALANCE_KICKING = 7
 } BalanceStatus;
 /* USER CODE END PTD */
 
@@ -42,18 +43,23 @@ typedef enum {
 #define BALANCE_TRIM_DEG     -1.5f
 #define REACT_ANGLE_DEG       0.5f
 #define RELEASE_ANGLE_DEG     0.4f
-#define TWO_WHEEL_ANGLE_DEG   5.0f
+#define PAUSE_ANGLE_DEG       5.0f
+#define PAUSE_DURATION_MS     1000U  // Thời gian chờ trước mỗi cú giật (ms)
+#define KICK_PWM_PERCENT       100   // PWM cấp cho mỗi bánh khi giật (1..100%)
+#define KICK_DURATION_MS       90U  // Thời gian cấp PWM cho cả hai bánh (ms)
+#define KICK_SIGN               1
+#if KICK_PWM_PERCENT < 1 || KICK_PWM_PERCENT > 100
+#error "KICK_PWM_PERCENT must be between 1 and 100"
+#endif
+#if PAUSE_DURATION_MS < 1 || KICK_DURATION_MS < 1
+#error "Wait and kick durations must be positive"
+#endif
 #define WHEEL_SWITCH_MS       100U
 
 // PID một bánh
 #define KP_ONE               100.0f
 #define KI_ONE                0.0f
 #define KD_ONE                3.3f
-
-// PID hai bánh: chỉnh riêng ba dòng này
-#define KP_TWO               100.0f
-#define KI_TWO                0.0f
-#define KD_TWO                3.3f
 
 #define MOTOR_LIMIT          1000
 #define INTEGRAL_LIMIT       50.0f
@@ -64,7 +70,6 @@ typedef enum {
 #define MPU_READ_TIMEOUT_MS   4U
 #define FILTER_TAU_S          0.20f
 #define MPU_MOUNT_OFFSET_DEG 180.0f
-#define FALL_ANGLE_DEG       25.0f
 
 // Chiều điều khiển và chiều lắp motor
 #define CONTROL_SIGN          1.0f
@@ -135,7 +140,13 @@ volatile uint8_t uuTienCanBang;
 volatile int16_t lenhTrai;
 volatile int16_t lenhPhai;
 
+volatile uint32_t thoiGianDungMs;
+
 static uint16_t mpuAddress;
+volatile uint32_t demLanGiat;
+static uint32_t kickSinceMs;
+static uint32_t pausedSinceMs;
+static bool seedAngle;
 static int8_t correctionSide = 0;
 static bool balanceWithLeft = true;
 static uint32_t lastWheelSwitchMs;
@@ -238,7 +249,7 @@ static void UpdateCorrectionSide(float error)
   correctionSide = side;
 }
 
-static void Motor_Set(int16_t common, int16_t turn, float error)
+static void Motor_Set(int16_t common, int16_t turn)
 {
   // Đổi lượt theo thời gian, không chặn vòng PID 5 ms.
   uint32_t periods = (HAL_GetTick() - lastWheelSwitchMs) / WHEEL_SWITCH_MS;
@@ -248,23 +259,13 @@ static void Motor_Set(int16_t common, int16_t turn, float error)
     balanceWithLeft = !balanceWithLeft;
   }
 
-  int16_t left = common + turn;
-  int16_t right = common - turn;
-
-  if (fabsf(error) >= TWO_WHEEL_ANGLE_DEG) {
-    Motor_SetLeft(left);
-    Motor_SetRight(right);
+  // Ngắt bánh nghỉ trước khi cấp PWM cho bánh đến lượt.
+  if (balanceWithLeft) {
+    Motor_SetRight(0);
+    Motor_SetLeft(common + turn);
   } else {
-    bool useLeft = correctionSide != 0 ? balanceWithLeft : turn > 0;
-
-    // Ngắt bánh nghỉ trước khi cấp PWM cho bánh đến lượt.
-    if (useLeft) {
-      Motor_SetRight(0);
-      Motor_SetLeft(left);
-    } else {
-      Motor_SetLeft(0);
-      Motor_SetRight(right);
-    }
+    Motor_SetLeft(0);
+    Motor_SetRight(common - turn);
   }
 
   lenhMotor = common;
@@ -481,76 +482,94 @@ static void Bluetooth_Init(void)
                 USART_CR1_RE | USART_CR1_RXNEIE;
 }
 
-static BalanceStatus Balance_Start(void)
+static void Kick_UpdatePulse(uint32_t now)
 {
-  float angle;
-  float rate;
-
-  if (!MPU_Read(&angle, &rate)) {
-    return BALANCE_MPU_ERROR;
+  if (now - kickSinceMs >= KICK_DURATION_MS) {
+    Motor_Stop();
+    pausedSinceMs = now;
+    thoiGianDungMs = 0U;
+    seedAngle = true;
+    trangThai = BALANCE_PAUSED;
   }
-
-  gocX = angle;
-  tocDoGocX = rate;
-
-  return fabsf(angle) >= FALL_ANGLE_DEG ? BALANCE_FALLEN : BALANCE_RUNNING;
 }
 
-static BalanceStatus Balance_Update(float dt)
+static bool Balance_CanDrive(uint32_t now, float angle)
 {
-  static bool previousTwo = false;
-  float accelAngle;
-  float gyroRate;
-
-  if (!MPU_Read(&accelAngle, &gyroRate)) {
-    return BALANCE_MPU_ERROR;
+  float magnitude = fabsf(angle);
+  if (magnitude < PAUSE_ANGLE_DEG) {
+    if (trangThai != BALANCE_RUNNING) {
+      lastWheelSwitchMs = now;
+      thoiGianDungMs = 0U;
+      trangThai = BALANCE_RUNNING;
+    }
+    return true;
   }
 
-  float rate = gyroRate;
-  float predicted = WrapAngle(gocX + rate * dt);
-  float correction = dt / (FILTER_TAU_S + dt);
-  float angle = WrapAngle(predicted +
-                          correction * WrapAngle(accelAngle - predicted));
+  if (trangThai != BALANCE_PAUSED) {
+    trangThai = BALANCE_PAUSED;
+    Motor_Stop();
+    Bluetooth_Clear();
+    integralPWM = 0.0f;
+    correctionSide = 0;
+    pausedSinceMs = now;
+    thoiGianDungMs = 0U;
+  }
 
+  thoiGianDungMs = now - pausedSinceMs;
+  if (thoiGianDungMs < PAUSE_DURATION_MS) {
+    return false;
+  }
+
+  int direction = angle > 0.0f ? -1 : 1;
+  int magnitudePWM = (int)(MOTOR_LIMIT * KICK_PWM_PERCENT / 100);
+  int16_t command = (int16_t)(direction * KICK_SIGN * magnitudePWM);
+  Motor_SetLeft(command);
+  Motor_SetRight(command);
+  htim2.Instance->EGR = TIM_EGR_UG;
+  lenhMotor = command;
+  kickSinceMs = HAL_GetTick();
+  ++demLanGiat;
+  trangThai = BALANCE_KICKING;
+  return false;
+}
+
+static bool Balance_Update(float dt)
+{
+  float accelAngle;
+  float rate;
+  if (!MPU_Read(&accelAngle, &rate)) {
+    return false;
+  }
+
+  float angle = accelAngle;
+  if (!seedAngle) {
+    float predicted = WrapAngle(gocX + rate * dt);
+    float correction = dt / (FILTER_TAU_S + dt);
+    angle = WrapAngle(predicted + correction * WrapAngle(accelAngle - predicted));
+  }
+  seedAngle = false;
   gocX = angle;
   tocDoGocX = rate;
 
-  if (fabsf(angle) >= FALL_ANGLE_DEG) {
-    return BALANCE_FALLEN;
+  if (!Balance_CanDrive(HAL_GetTick(), angle)) {
+    return true;
   }
 
-  // Ước tính PWM để quyết định có ưu tiên cân bằng hơn lệnh Bluetooth.
-  float baseError = BALANCE_TRIM_DEG - angle;
-  bool baseTwo = fabsf(baseError) >= TWO_WHEEL_ANGLE_DEG;
-  float baseDemand = (baseTwo ? KP_TWO : KP_ONE) * baseError
-                   - (baseTwo ? KD_TWO : KD_ONE) * rate
-                   + (baseTwo == previousTwo ? integralPWM : 0.0f);
-
+  float baseError = WrapAngle(BALANCE_TRIM_DEG - angle);
+  float baseDemand = KP_ONE * baseError - KD_ONE * rate + integralPWM;
   Bluetooth_Update(dt, angle, rate, baseDemand);
 
-  // Chọn PID và số bánh theo cùng một sai số sau khi cập nhật góc đặt.
-  float error = gocDat - angle;
+  float error = WrapAngle(gocDat - angle);
   UpdateCorrectionSide(error);
 
   if (correctionSide == 0) {
     integralPWM = 0.0f;
-    Motor_Set(0, (int16_t)lroundf(lenhQuay), error);
-    return BALANCE_RUNNING;
+    Motor_Set(0, (int16_t)lroundf(lenhQuay));
+    return true;
   }
 
-  bool two = fabsf(error) >= TWO_WHEEL_ANGLE_DEG;
-
-  if (two != previousTwo) {
-    integralPWM = 0.0f;
-    previousTwo = two;
-  }
-
-  float kp = two ? KP_TWO : KP_ONE;
-  float ki = two ? KI_TWO : KI_ONE;
-  float kd = two ? KD_TWO : KD_ONE;
-
-  float pd = kp * error - kd * rate;
-  float nextIntegral = Clamp(integralPWM + ki * error * dt,
+  float pd = KP_ONE * error - KD_ONE * rate;
+  float nextIntegral = Clamp(integralPWM + KI_ONE * error * dt,
                              INTEGRAL_LIMIT);
   float nextPWM = pd + nextIntegral;
 
@@ -564,8 +583,8 @@ static BalanceStatus Balance_Update(float dt)
   float turnRoom = (float)MOTOR_LIMIT - fabsf((float)command);
   int16_t turn = (int16_t)lroundf(Clamp(lenhQuay, turnRoom));
 
-  Motor_Set(command, turn, error);
-  return BALANCE_RUNNING;
+  Motor_Set(command, turn);
+  return true;
 }
 /* USER CODE END 0 */
 
@@ -598,7 +617,8 @@ int main(void)
   }
 
   bool mpuReady = MPU_Init();
-  trangThai = mpuReady ? Balance_Start() : BALANCE_MPU_ERROR;
+  trangThai = mpuReady ? BALANCE_RUNNING : BALANCE_MPU_ERROR;
+  seedAngle = true;
 
   Bluetooth_Clear();
   lastControlMs = HAL_GetTick();
@@ -613,7 +633,14 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    if (trangThai != BALANCE_RUNNING) {
+    if (trangThai == BALANCE_KICKING) {
+      uint32_t now = HAL_GetTick();
+      Kick_UpdatePulse(now);
+      lastControlMs = now;
+      continue;
+    }
+
+    if (trangThai != BALANCE_RUNNING && trangThai != BALANCE_PAUSED) {
       Bluetooth_Clear();
 
       uint32_t now = HAL_GetTick();
@@ -622,7 +649,7 @@ int main(void)
       }
       lastDiagnosticMs = now;
 
-      // Sau lỗi hoặc ngã, motor khóa đến khi reset.
+      // Sau lỗi MPU hoặc trễ vòng lặp, motor khóa đến khi reset.
       // Vẫn đọc MPU để quan sát góc trong Live Expressions.
       if (!mpuReady && now - lastMPURetryMs >= 1000U) {
         lastMPURetryMs = now;
@@ -652,7 +679,8 @@ int main(void)
 
     BalanceStatus status = BALANCE_LOOP_LATE;
     if (elapsed <= CONTROL_MAX_LATE_MS) {
-      status = Balance_Update((float)elapsed * 0.001f);
+      status = Balance_Update((float)elapsed * 0.001f) ?
+               BALANCE_RUNNING : BALANCE_MPU_ERROR;
     }
 
     if (status != BALANCE_RUNNING) {
