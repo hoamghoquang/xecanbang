@@ -82,10 +82,10 @@ typedef enum {
 #define KI_ONE 0.0f
 #define KD_ONE 3.8f
 
-// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG) - khớp mượt với PID bật dậy
-#define KP_TWO 45.0f
+// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG & lúc đang lái)
+#define KP_TWO 50.0f
 #define KI_TWO 0.0f
-#define KD_TWO 2.0f
+#define KD_TWO 2.5f
 
 // Vòng điều khiển và bộ lọc góc
 #define CONTROL_PERIOD_MS 5U
@@ -114,25 +114,31 @@ typedef enum {
 
 // Điều khiển Bluetooth (HC-05: TXD -> PA3, RXD -> PA2, 9600 baud)
 #define BT_BAUD_RATE 9600U
-#define BT_TIMEOUT_MS 1000U
-#define DRIVE_TILT_DEG 2.5f
-#define DRIVE_TILT_RATE 8.0f
+#define BT_TIMEOUT_MS 250U        // Lệnh quá 250ms không còn mới -> bỏ qua ngay (realtime)
+#define DRIVE_FWD_TILT_DEG 5.0f   // Góc nghiêng mục tiêu khi chạy tiến (max 5°)
+#define DRIVE_BACK_TILT_DEG 2.5f  // Góc nghiêng khi chạy lùi êm hơn để không bị giật
+#define DRIVE_MAX_TILT_DEG 5.0f   // Ngưỡng góc max 5°: vượt quá vẫn chạy nhưng tăng lực kéo về <= 5°
+#define DRIVE_OVER_TILT_KP 45.0f  // Lực bù êm kéo góc nghiêng về dưới 5° khi vượt ngưỡng
+#define DRIVE_TILT_RATE 15.0f     // Tốc độ đổi góc khi tiến
+#define DRIVE_BACK_TILT_RATE 8.0f // Tốc độ đổi góc êm hơn khi lùi
+#define DRIVE_BRAKE_TILT_DEG 3.0f // Nghiêng ngược tức thì khi thả nút để giật về cân bằng
+#define DRIVE_BRAKE_MS 180U       // Thời gian giật phanh tối đa khi thả nút (ms)
+#define DRIVE_BRAKE_EXIT_DEG 1.5f // Về gần 0° (<= 1.5°) thì dừng phanh, giữ thẳng luôn
 #define DRIVE_SIGN -1.0f
-#define TURN_PWM_MAX 220.0f
-#define TURN_PWM_RATE 600.0f
-#define TURN_SIGN 1.0f
-#define DRIVE_ABORT_ANGLE 15.0f
-#define DRIVE_ABORT_RATE 120.0f
-#define BALANCE_RESERVE_PWM 900.0f
+#define TURN_PWM_MAX 110.0f       // Lực quẹo vừa phải, dễ kiểm soát (11%/bánh)
+#define TURN_PWM_RATE 900.0f      // Phản hồi quẹo nhanh
+#define TURN_SIGN -1.0f
+#define DRIVE_ABORT_ANGLE 20.0f
+#define DRIVE_ABORT_RATE 220.0f
+#define BALANCE_RESERVE_PWM 950.0f
 
-// LED báo kết nối Bluetooth trên PC13 (tích cực mức CAO: SET = sáng, RESET = tắt)
-// Nếu nối chân STATE của HC-05 vào PA4 thì vừa kết nối là nháy ngay;
-// nếu chỉ nối 4 dây (không nối STATE) thì tự nhận khi có lệnh Bluetooth hợp lệ.
+// LED báo kết nối Bluetooth trên PC13 (Blue Pill: mức LOW là SÁNG, HIGH là TẮT)
+// Chưa kết nối: TẮT | Vừa kết nối (1s): NHÁY NHANH | Thành công: SÁNG LUÔN
 #define BT_STATE_PORT GPIOA
 #define BT_STATE_PIN GPIO_PIN_4
 #define BT_LED_PORT GPIOC
 #define BT_LED_PIN GPIO_PIN_13
-#define BT_LED_ACTIVE_LOW 0 // 0 = mức CAO (HIGH) sáng, 1 = mức THẤP (LOW) sáng
+#define BT_LED_ACTIVE_LOW 1 // Blue Pill PC13: 1 = LOW sáng (để sáng hẳn khi kết nối)
 #define BT_LED_ON_STATE (BT_LED_ACTIVE_LOW ? GPIO_PIN_RESET : GPIO_PIN_SET)
 #define BT_LED_OFF_STATE (BT_LED_ACTIVE_LOW ? GPIO_PIN_SET : GPIO_PIN_RESET)
 #define BT_LED_BLINK_MS 100U          // Tốc độ nháy khi đang kết nối (ms)
@@ -198,6 +204,8 @@ static bool btWasConnected;
 static bool btLedOn;
 static uint32_t btLedLastMs;
 static uint32_t btConnectedSinceMs;
+static int8_t btBrakeDir;
+static uint32_t btBrakeSinceMs;
 /* USER CODE END PV */
 
 void SystemClock_Config(void);
@@ -288,7 +296,7 @@ static void UpdateCorrectionSide(float error) {
   correctionSide = side;
 }
 
-static void Motor_Set(int16_t common, int16_t turn, float error) {
+static void Motor_Set(int16_t common, int16_t turn, bool useTwoWheels) {
   // Đổi lượt theo thời gian, không chặn vòng PID 5 ms.
   uint32_t periods = (HAL_GetTick() - lastWheelSwitchMs) / WHEEL_SWITCH_MS;
   lastWheelSwitchMs += periods * WHEEL_SWITCH_MS;
@@ -297,7 +305,7 @@ static void Motor_Set(int16_t common, int16_t turn, float error) {
     balanceWithLeft = !balanceWithLeft;
   }
 
-  if (fabsf(error) >= TWO_WHEEL_ANGLE_DEG) {
+  if (useTwoWheels) {
     Motor_SetLeft((int16_t)(common + turn));
     Motor_SetRight((int16_t)(common - turn));
   } else if (balanceWithLeft) {
@@ -393,6 +401,7 @@ static void Bluetooth_Clear(void) {
 
   nghiengDieuKhien = 0.0f;
   lenhQuay = 0.0f;
+  btBrakeDir = 0;
   gocDat = BALANCE_TRIM_DEG;
 }
 
@@ -411,22 +420,25 @@ static void Bluetooth_Update(float dt, float angle, float rate,
   float driveTarget = 0.0f;
   float turnTarget = 0.0f;
 
-  uuTienCanBang = fabsf(angle - BALANCE_TRIM_DEG) >= DRIVE_ABORT_ANGLE ||
-                  fabsf(rate) >= DRIVE_ABORT_RATE ||
-                  fabsf(baseDemand) >= BALANCE_RESERVE_PWM;
+  uuTienCanBang =
+      fabsf(WrapAngle(angle - BALANCE_TRIM_DEG)) >= DRIVE_ABORT_ANGLE ||
+      fabsf(rate) >= DRIVE_ABORT_RATE ||
+      fabsf(baseDemand) >= BALANCE_RESERVE_PWM;
 
   if (uuTienCanBang) {
+    // Đang bận cứu cân bằng -> bỏ luôn lệnh chưa ăn, chỉ nhận lệnh realtime mới nhất sau đó.
     Bluetooth_Clear();
     return;
   }
 
-  if (HAL_GetTick() - receivedMs < BT_TIMEOUT_MS) {
+  uint32_t now = HAL_GetTick();
+  if (now - receivedMs < BT_TIMEOUT_MS) {
     switch (command) {
     case 'F':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
       break;
     case 'B':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
       break;
     case 'L':
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
@@ -435,19 +447,19 @@ static void Bluetooth_Update(float dt, float angle, float rate,
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'G':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'I':
-      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'H':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'J':
-      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     default:
@@ -455,10 +467,42 @@ static void Bluetooth_Update(float dt, float angle, float rate,
     }
   }
 
-  nghiengDieuKhien =
-      Approach(nghiengDieuKhien, driveTarget, DRIVE_TILT_RATE * dt);
   lenhQuay = Approach(lenhQuay, turnTarget, TURN_PWM_RATE * dt);
-  gocDat = BALANCE_TRIM_DEG + nghiengDieuKhien;
+
+  if (driveTarget != 0.0f) {
+    btBrakeDir = 0;
+    float tiltRate =
+        (command == 'B' || command == 'H' || command == 'J')
+            ? DRIVE_BACK_TILT_RATE
+            : DRIVE_TILT_RATE;
+    nghiengDieuKhien =
+        Clamp(Approach(nghiengDieuKhien, driveTarget, tiltRate * dt),
+              DRIVE_MAX_TILT_DEG);
+    gocDat = WrapAngle(BALANCE_TRIM_DEG + nghiengDieuKhien);
+    return;
+  }
+
+  // Vừa thả nút chạy thẳng -> giật phanh ngược góc ngay lập tức để về cân bằng liền.
+  if (btBrakeDir == 0 && fabsf(nghiengDieuKhien) >= 0.5f) {
+    btBrakeDir = nghiengDieuKhien > 0.0f ? -1 : 1;
+    btBrakeSinceMs = now;
+  }
+  nghiengDieuKhien = 0.0f;
+
+  if (btBrakeDir != 0) {
+    float tilt = fabsf(WrapAngle(angle - BALANCE_TRIM_DEG));
+    if ((now - btBrakeSinceMs) >= DRIVE_BRAKE_MS ||
+        tilt <= DRIVE_BRAKE_EXIT_DEG) {
+      btBrakeDir = 0;
+      gocDat = BALANCE_TRIM_DEG;
+    } else {
+      gocDat = WrapAngle(BALANCE_TRIM_DEG +
+                         (float)btBrakeDir * DRIVE_BRAKE_TILT_DEG);
+    }
+    return;
+  }
+
+  gocDat = BALANCE_TRIM_DEG;
 }
 
 static void Bluetooth_Receive(uint8_t data) {
@@ -497,7 +541,9 @@ void USART2_IRQHandler(void) {
 
     if (status & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
       ++soLoiBluetooth;
-      lenhBluetooth = 'S';
+      if (status & (USART_SR_FE | USART_SR_PE)) {
+        lenhBluetooth = 'S';
+      }
     } else {
       ++soByteBluetooth;
       Bluetooth_Receive(data);
@@ -595,10 +641,8 @@ static void Bluetooth_UpdateLed(uint32_t now) {
   }
 
   // Kết nối thành công ổn định -> sáng xanh PC13 luôn.
-  if (!btLedOn) {
-    btLedOn = true;
-    HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_ON_STATE);
-  }
+  btLedOn = true;
+  HAL_GPIO_WritePin(BT_LED_PORT, BT_LED_PIN, BT_LED_ON_STATE);
 }
 
 static void Standup_RunPID(uint32_t now, float dt, float angle, float rate) {
@@ -747,18 +791,35 @@ static bool Balance_Update(float dt) {
   float error = WrapAngle(gocDat - angle);
   UpdateCorrectionSide(error);
 
-  if (correctionSide == 0) {
+  if (correctionSide == 0 && fabsf(nghiengDieuKhien) < 0.1f && btBrakeDir == 0) {
     integralPWM = 0.0f;
-    Motor_Set(0, (int16_t)lroundf(lenhQuay), 0.0f);
+    int16_t idleTurn = (int16_t)lroundf(lenhQuay);
+    Motor_Set(0, idleTurn, idleTurn != 0);
     return true;
   }
 
-  bool two = fabsf(error) >= TWO_WHEEL_ANGLE_DEG;
+  // Khi đang di chuyển, nếu góc nghiêng thực tế vượt quá DRIVE_MAX_TILT_DEG
+  // thì cộng thêm lực giữ mạnh trên cả 2 bánh để ép duy trì đúng góc max đó.
+  float overTilt = 0.0f;
+  if (fabsf(nghiengDieuKhien) >= 0.1f) {
+    float tilt = WrapAngle(angle - BALANCE_TRIM_DEG);
+    if (tilt > DRIVE_MAX_TILT_DEG) {
+      overTilt = DRIVE_MAX_TILT_DEG - tilt;
+    } else if (tilt < -DRIVE_MAX_TILT_DEG) {
+      overTilt = -DRIVE_MAX_TILT_DEG - tilt;
+    }
+  }
+
+  // Khi đang lái (tiến/lùi/quẹo), đang giật phanh, hoặc vượt góc max: luôn chạy
+  // mượt cả 2 bánh.
+  bool two = (fabsf(lenhQuay) >= 0.5f) || (fabsf(nghiengDieuKhien) >= 0.1f) ||
+             (btBrakeDir != 0) || (fabsf(error) >= TWO_WHEEL_ANGLE_DEG) ||
+             (overTilt != 0.0f);
   float kp = two ? KP_TWO : KP_ONE;
   float ki = two ? KI_TWO : KI_ONE;
   float kd = two ? KD_TWO : KD_ONE;
 
-  float pd = kp * error - kd * rate;
+  float pd = kp * error + DRIVE_OVER_TILT_KP * overTilt - kd * rate;
   float nextIntegral = Clamp(integralPWM + ki * error * dt, INTEGRAL_LIMIT);
   float nextPWM = pd + nextIntegral;
 
@@ -772,7 +833,7 @@ static bool Balance_Update(float dt) {
   float turnRoom = (float)MOTOR_LIMIT - fabsf((float)command);
   int16_t turn = (int16_t)lroundf(Clamp(lenhQuay, turnRoom));
 
-  Motor_Set(command, turn, error);
+  Motor_Set(command, turn, two || turn != 0);
   return true;
 }
 /* USER CODE END 0 */

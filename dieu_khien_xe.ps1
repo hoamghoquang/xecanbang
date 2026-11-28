@@ -4,81 +4,138 @@ param(
 )
 
 Add-Type -TypeDefinition @'
+using System;
+using System.IO.Ports;
 using System.Runtime.InteropServices;
-public class KeyState {
+using System.Threading;
+
+public static class BtController {
   [DllImport("user32.dll")]
-  public static extern short GetAsyncKeyState(int vKey);
+  private static extern short GetAsyncKeyState(int vKey);
+
+  private static volatile char currentCmd = 'S';
+  private static volatile bool running = true;
+  private static volatile string statusMsg = "Dang ket noi...";
+
+  private static bool IsDown(int vk) {
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+  }
+
+  private static SerialPort OpenPort(string portName, int baud) {
+    var sp = new SerialPort(portName, baud, Parity.None, 8, StopBits.One);
+    sp.WriteTimeout = 1000;
+    sp.ReadTimeout = 300;
+    sp.DtrEnable = false;
+    sp.RtsEnable = false;
+    sp.Open();
+    return sp;
+  }
+
+  public static void Run(string portName, int baud) {
+    running = true;
+    currentCmd = 'S';
+    statusMsg = "Dang ket noi " + portName + "...";
+
+    var txThread = new Thread(() => {
+      SerialPort sp = null;
+      char lastSent = '\0';
+      long lastSentTick = 0;
+      int errCount = 0;
+
+      while (running) {
+        if (sp == null || !sp.IsOpen) {
+          statusMsg = "Dang ket noi " + portName + "...";
+          try {
+            sp = OpenPort(portName, baud);
+            Thread.Sleep(200);
+            errCount = 0;
+            lastSent = '\0';
+            statusMsg = "Da ket noi " + portName + " (OK)";
+          } catch (Exception ex) {
+            statusMsg = "Cho ket noi " + portName + " (" + ex.Message + ")";
+            try { if (sp != null) sp.Dispose(); } catch {}
+            sp = null;
+            Thread.Sleep(800);
+            continue;
+          }
+        }
+
+        char cmd = currentCmd;
+        long now = Environment.TickCount;
+        if (cmd != lastSent || (now - lastSentTick) >= 100) {
+          try {
+            byte[] buf = new byte[] { (byte)cmd };
+            sp.Write(buf, 0, 1);
+            lastSent = cmd;
+            lastSentTick = now;
+            errCount = 0;
+          } catch {
+            errCount++;
+            if (errCount >= 3) {
+              statusMsg = "Mat song HC-05, dang ket noi lai...";
+              try { if (sp != null && sp.IsOpen) sp.Close(); } catch {}
+              try { if (sp != null) sp.Dispose(); } catch {}
+              sp = null;
+              Thread.Sleep(400);
+              continue;
+            }
+          }
+        }
+        Thread.Sleep(10);
+      }
+
+      try { if (sp != null && sp.IsOpen) sp.Write("S"); } catch {}
+      try { if (sp != null && sp.IsOpen) sp.Close(); } catch {}
+      try { if (sp != null) sp.Dispose(); } catch {}
+    });
+
+    txThread.IsBackground = true;
+    txThread.Start();
+
+    Console.WriteLine("Giu W=Tien, S=Lui, A=Trai, D=Phai (giu 2 phim de di cheo), tha tay=Dung, Q/ESC=Thoat");
+    string lastLine = "";
+
+    while (running) {
+      if (IsDown(0x51) || IsDown(0x1B)) { // Q or ESC
+        running = false;
+        break;
+      }
+
+      bool w = IsDown(0x57);
+      bool s = IsDown(0x53);
+      bool a = IsDown(0x41);
+      bool d = IsDown(0x44);
+
+      char c;
+      if (w && a) c = 'G';
+      else if (w && d) c = 'I';
+      else if (s && a) c = 'H';
+      else if (s && d) c = 'J';
+      else if (w) c = 'F';
+      else if (s) c = 'B';
+      else if (a) c = 'L';
+      else if (d) c = 'R';
+      else c = 'S';
+
+      currentCmd = c;
+
+      string line = string.Format("Trang thai: {0} | Lenh: {1}", statusMsg, c);
+      if (line != lastLine) {
+        int pad = Math.Max(0, lastLine.Length - line.Length);
+        Console.Write("\r" + line + new string(' ', pad));
+        lastLine = line;
+      }
+
+      while (Console.KeyAvailable) {
+        Console.ReadKey(true);
+      }
+      Thread.Sleep(15);
+    }
+
+    txThread.Join(1500);
+    Console.WriteLine("\nDa ngat ket noi " + portName + ".");
+  }
 }
 '@
 
-Write-Host "Dang ket noi $PortName ($BaudRate baud)..." -ForegroundColor Cyan
-
-$p = New-Object System.IO.Ports.SerialPort $PortName, $BaudRate, None, 8, one
-$p.WriteTimeout = 3000
-$p.ReadTimeout = 500
-$p.DtrEnable = $false
-$p.RtsEnable = $false
-
-try {
-  $p.Open()
-} catch {
-  Write-Host "LOI: Khong mo duoc $PortName - $($_.Exception.Message)" -ForegroundColor Red
-  Write-Host "Kiem tra: HC-05 da bat nguon chua, dung cong COM Outgoing chua, co app nao khac dang giu $PortName khong." -ForegroundColor Yellow
-  exit 1
-}
-
-Start-Sleep -Milliseconds 300
-Write-Host "Da ket noi $PortName thanh cong!" -ForegroundColor Green
-Write-Host "Giu W=Tien, S=Lui, A=Trai, D=Phai (giu 2 phim de di cheo), tha tay=Dung, Q/ESC=Thoat"
-
-$last = ""
-$errCount = 0
-
-try {
-  while ($true) {
-    $q = ([KeyState]::GetAsyncKeyState(0x51) -band 0x8000) -ne 0
-    $esc = ([KeyState]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
-    if ($q -or $esc) { break }
-
-    $w = ([KeyState]::GetAsyncKeyState(0x57) -band 0x8000) -ne 0
-    $s = ([KeyState]::GetAsyncKeyState(0x53) -band 0x8000) -ne 0
-    $a = ([KeyState]::GetAsyncKeyState(0x41) -band 0x8000) -ne 0
-    $d = ([KeyState]::GetAsyncKeyState(0x44) -band 0x8000) -ne 0
-
-    $c = if ($w -and $a) { 'G' }
-         elseif ($w -and $d) { 'I' }
-         elseif ($s -and $a) { 'H' }
-         elseif ($s -and $d) { 'J' }
-         elseif ($w) { 'F' }
-         elseif ($s) { 'B' }
-         elseif ($a) { 'L' }
-         elseif ($d) { 'R' }
-         else { 'S' }
-
-    try {
-      $p.Write($c)
-      $errCount = 0
-    } catch {
-      $errCount++
-      Write-Host "`nCanh bao gui lenh ($errCount/5): $($_.Exception.Message)" -ForegroundColor Yellow
-      if ($errCount -ge 5) {
-        Write-Host "Mat ket noi voi HC-05!" -ForegroundColor Red
-        break
-      }
-    }
-
-    if ($c -ne $last) {
-      Write-Host -NoNewline "`rLenh dang gui: $c   "
-      $last = $c
-    }
-
-    while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
-    Start-Sleep -Milliseconds 50
-  }
-} catch {
-  Write-Host "`nLOI: $($_.Exception.Message)" -ForegroundColor Red
-} finally {
-  try { if ($p.IsOpen) { $p.Write('S') } } catch {}
-  try { if ($p.IsOpen) { $p.Close() } } catch {}
-  Write-Host "`nDa ngat ket noi $PortName." -ForegroundColor Yellow
-}
+[BtController]::Run($PortName, $BaudRate)
