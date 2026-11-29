@@ -2,8 +2,8 @@
 chcp 65001 >nul
 title Dieu khien Xe Can Bang (HC-05)
 
-set "PORT=COM10"
-set /p "INPUT_PORT=Nhap cong COM (bam Enter de dung mac dinh %PORT%): "
+set "PORT=AUTO"
+set /p "INPUT_PORT=Nhap cong COM (bam Enter de tu dong tim HC-05): "
 if not "%INPUT_PORT%"=="" set "PORT=%INPUT_PORT%"
 
 echo.

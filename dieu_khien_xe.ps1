@@ -1,7 +1,20 @@
 param(
-  [string]$PortName = "COM10",
+  [string]$PortName = "AUTO",
   [int]$BaudRate = 9600
 )
+
+if ([string]::IsNullOrWhiteSpace($PortName) -or $PortName -ieq "AUTO") {
+  $hc05Port = Get-PnpDevice -Class Ports -ErrorAction SilentlyContinue |
+    Where-Object { $_.InstanceId -match '002601030582' -and $_.FriendlyName -match '\((COM\d+)\)' } |
+    Select-Object -First 1
+  if ($hc05Port -and $hc05Port.FriendlyName -match '\((COM\d+)\)') {
+    $PortName = $Matches[1]
+    Write-Host "Tu dong tim thay HC-05 Outgoing: $PortName" -ForegroundColor Green
+  } else {
+    $PortName = "COM9"
+    Write-Host "Khong tim thay MAC HC-05, thu mac dinh: $PortName" -ForegroundColor Yellow
+  }
+}
 
 Add-Type -TypeDefinition @'
 using System;
