@@ -134,8 +134,6 @@ def key_to_cmd(key: str):
         return "G"
     if key in ("e", "E"):
         return "I"
-    if key in ("z", "Z"):
-        return "H"
     if key in ("c", "C"):
         return "J"
     if key == " ":
@@ -222,11 +220,14 @@ def main():
     print("  A / Mui ten trai  : Trai (L)")
     print("  D / Mui ten phai  : Phai (R)")
     print("  Q / E             : Tien trai (G) / Tien phai (I)")
-    print("  Z / C             : Lui trai  (H) / Lui phai  (J)")
+    print("  Z / Y             : NGAT dong co (Z) / BAT LAI dong co (Y)")
     print("  Space / Tha phim  : Dung / Can bang (S)")
     print("  X / ESC / Ctrl+C  : Thoat")
     print("==============================================")
     print()
+
+    motor_killed = False
+    unlock_until = 0.0
 
     try:
         tty.setcbreak(stdin_fd)
@@ -237,23 +238,43 @@ def main():
             if key is not None:
                 if key in ("x", "X", "ESC", "\x03"):
                     break
-                cmd = key_to_cmd(key)
-                if cmd is not None:
+                if key in ("z", "Z"):
+                    motor_killed = True
                     with lock:
-                        state["cmd"] = cmd
-                    last_key_time = now if cmd != "S" else 0.0
+                        state["cmd"] = "Z"
+                    last_key_time = 0.0
+                elif key in ("y", "Y"):
+                    motor_killed = False
+                    unlock_until = now + 0.20
+                    with lock:
+                        state["cmd"] = "Y"
+                    last_key_time = 0.0
+                elif not motor_killed:
+                    cmd = key_to_cmd(key)
+                    if cmd is not None:
+                        with lock:
+                            state["cmd"] = cmd
+                        last_key_time = now if cmd != "S" else 0.0
             else:
-                with lock:
-                    cur = state["cmd"]
-                if cur != "S" and (now - last_key_time) >= RELEASE_TIMEOUT_SEC:
+                if motor_killed:
                     with lock:
-                        state["cmd"] = "S"
+                        state["cmd"] = "Z"
+                elif now < unlock_until:
+                    with lock:
+                        state["cmd"] = "Y"
+                else:
+                    with lock:
+                        cur = state["cmd"]
+                    if cur != "S" and (now - last_key_time) >= RELEASE_TIMEOUT_SEC:
+                        with lock:
+                            state["cmd"] = "S"
 
             with lock:
                 cur_cmd = state["cmd"]
                 cur_status = state["status"]
 
-            line = f"\rLenh: [{cur_cmd}] | {cur_status}"
+            mode_str = "DA NGAT DONG CO (Bam Y de bat lai)" if motor_killed else cur_cmd
+            line = f"\rLenh: [{mode_str}] | {cur_status}"
             if line != last_line:
                 sys.stdout.write(line.ljust(78))
                 sys.stdout.flush()

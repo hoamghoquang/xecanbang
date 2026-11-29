@@ -105,13 +105,24 @@ public static class BtController {
     txThread.IsBackground = true;
     txThread.Start();
 
-    Console.WriteLine("Giu W=Tien, S=Lui, A=Trai, D=Phai (giu 2 phim de di cheo), tha tay=Dung, Q/ESC=Thoat");
+    Console.WriteLine("Giu W=Tien, S=Lui, A=Trai, D=Phai (giu 2 phim de di cheo), Z=Ngat dong co, Y=Bat lai, tha tay=Dung, Q/ESC=Thoat");
     string lastLine = "";
+    bool motorKilled = false;
+    long unlockUntilTick = 0;
 
     while (running) {
       if (IsDown(0x51) || IsDown(0x1B)) { // Q or ESC
         running = false;
         break;
+      }
+
+      if (IsDown(0x5A)) { // Z = Ngat dong co
+        motorKilled = true;
+      } else if (IsDown(0x59)) { // Y = Bat lai dong co
+        if (motorKilled) {
+          motorKilled = false;
+          unlockUntilTick = Environment.TickCount + 200;
+        }
       }
 
       bool w = IsDown(0x57);
@@ -120,7 +131,11 @@ public static class BtController {
       bool d = IsDown(0x44);
 
       char c;
-      if (w && a) c = 'G';
+      if (motorKilled) {
+        c = 'Z';
+      } else if (Environment.TickCount < unlockUntilTick) {
+        c = 'Y';
+      } else if (w && a) c = 'G';
       else if (w && d) c = 'I';
       else if (s && a) c = 'H';
       else if (s && d) c = 'J';
@@ -132,7 +147,8 @@ public static class BtController {
 
       currentCmd = c;
 
-      string line = string.Format("Trang thai: {0} | Lenh: {1}", statusMsg, c);
+      string modeStr = motorKilled ? "DA NGAT DONG CO (Bam Y de bat lai)" : c.ToString();
+      string line = string.Format("Trang thai: {0} | Lenh: {1}", statusMsg, modeStr);
       if (line != lastLine) {
         int pad = Math.Max(0, lastLine.Length - line.Length);
         Console.Write("\r" + line + new string(' ', pad));
