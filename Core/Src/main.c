@@ -41,14 +41,28 @@ enum {
   BT_BACKWARD = 1U << 1,
   BT_LEFT = 1U << 2,
   BT_RIGHT = 1U << 3,
-  BT_STOP = 1U << 4
+  BT_STOP = 1U << 4,
+  BT_DRIVE_MASK = BT_FORWARD | BT_BACKWARD
 };
 /* USER CODE END PTD */
 
 /* USER CODE BEGIN PD */
 
-// Góc đặt và ngưỡng chuyển chế độ
-#define BALANCE_TRIM_DEG -1.5f
+// Thông số chỉnh nhanh. Góc nghiêng tính từ góc cân bằng, thời gian gồm lúc lên góc.
+#define BALANCE_TRIM_DEG -1.5f        // Góc cân bằng gốc (độ).
+#define DRIVE_SIGN -1.0f            // Với dấu này: tiến trừ góc, lùi cộng góc.
+#define DRIVE_FWD_TILT_DEG 1.0f      // Độ nghiêng tối đa khi tiến.
+#define DRIVE_BACK_TILT_DEG 1.0f     // Độ nghiêng tối đa khi lùi.
+#define DRIVE_FWD_DURATION_MS 220U   // Giới hạn một lượt tiến.
+#define DRIVE_BACK_DURATION_MS 220U  // Giới hạn một lượt lùi.
+#define DRIVE_FWD_TILT_RATE 5.5f     // Tốc độ đổi góc khi tiến (độ/giây).
+#define DRIVE_BACK_TILT_RATE 5.5f    // Tốc độ đổi góc khi lùi (độ/giây).
+
+#if DRIVE_FWD_DURATION_MS < 1 || DRIVE_BACK_DURATION_MS < 1
+#error "Bluetooth drive durations must be positive"
+#endif
+
+// Ngưỡng chuyển chế độ cân bằng
 #define REACT_ANGLE_DEG 0.4f
 #define RELEASE_ANGLE_DEG 0.1f
 #define TWO_WHEEL_ANGLE_DEG 2.5f
@@ -130,14 +144,11 @@ enum {
 // Điều khiển Bluetooth (HC-05: TXD -> PA3, RXD -> PA2, 9600 baud)
 #define BT_BAUD_RATE 9600U
 #define BT_TIMEOUT_MS 250U
-#define DRIVE_FWD_TILT_DEG 1.6f
-#define DRIVE_BACK_TILT_DEG 1.6f
 #define DRIVE_MAX_TILT_DEG 2.2f
 #define DRIVE_OVER_TILT_KP 28.0f
-#define DRIVE_TILT_RATE 5.5f
-#define DRIVE_BACK_TILT_RATE 5.5f
 #define DRIVE_SPEED_DAMP_DEG 0.0045f
 #define DRIVE_MAX_SPEED_BACKOFF 1.4f
+#define DRIVE_MIN_TILT_DEG 0.25f
 #define DRIVE_BRAKE_TILT_DEG 2.0f
 #define DRIVE_BRAKE_MS 150U
 #define DRIVE_BRAKE_EXIT_DEG 0.5f
@@ -145,7 +156,6 @@ enum {
 #define KD_BRAKE 3.2f
 #define DRIVE_WHEEL_SWITCH_MS 15U
 #define DRIVE_TWO_WHEEL_ANGLE_DEG 5.0f
-#define DRIVE_SIGN -1.0f
 #define TURN_PWM_MAX 70.0f
 #define TURN_PWM_RATE 500.0f
 #define TURN_SIGN -1.0f
@@ -204,6 +214,7 @@ volatile uint8_t daKetNoiBluetooth;
 volatile float gocDat = BALANCE_TRIM_DEG;
 volatile float buGocTuDong = 0.0f;
 volatile float nghiengDieuKhien;
+volatile uint32_t thoiGianChayMs;
 volatile float lenhQuay;
 volatile uint8_t uuTienCanBang;
 volatile int16_t lenhTrai;
@@ -226,6 +237,7 @@ static bool btWasConnected;
 static bool btLedOn;
 static uint32_t btLedLastMs;
 static uint32_t btConnectedSinceMs;
+static volatile uint32_t btDriveStartedMs;
 static int8_t btBrakeDir;
 static uint32_t btBrakeSinceMs;
 static float idleSpeedPwm;
@@ -452,6 +464,7 @@ static void Bluetooth_Clear(void) {
   __set_PRIMASK(interruptMask);
 
   nghiengDieuKhien = 0.0f;
+  thoiGianChayMs = 0U;
   lenhQuay = 0.0f;
   btBrakeDir = 0;
   gocDat = WrapAngle(BALANCE_TRIM_DEG + buGocTuDong);
@@ -467,6 +480,7 @@ static void Bluetooth_Update(float dt, float angle, float rate,
   __disable_irq();
   char command = lenhBluetooth;
   uint32_t receivedMs = lastBluetoothMs;
+  uint32_t driveStartedMs = btDriveStartedMs;
   __set_PRIMASK(interruptMask);
 
   bool prioritizeBalance = fabsf(baseTilt) >= DRIVE_ABORT_ANGLE ||
@@ -485,12 +499,26 @@ static void Bluetooth_Update(float dt, float angle, float rate,
                       ? Bluetooth_CommandFlags((uint8_t)command)
                       : 0U;
   bool backward = (flags & BT_BACKWARD) != 0U;
+  uint32_t driveElapsedMs = 0U;
+  if ((flags & BT_DRIVE_MASK) != 0U) {
+    uint32_t durationMs =
+        backward ? DRIVE_BACK_DURATION_MS : DRIVE_FWD_DURATION_MS;
+    driveElapsedMs = now - driveStartedMs;
+    if (driveElapsedMs >= durationMs) {
+      // Hết lượt tiến/lùi thì nhả cả thành phần rẽ của lệnh chéo.
+      driveElapsedMs = durationMs;
+      flags = 0U;
+    }
+  }
+  thoiGianChayMs = driveElapsedMs;
+
   float driveTarget = 0.0f;
   if ((flags & BT_FORWARD) != 0U) {
     driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
-  } else if (backward) {
+  } else if ((flags & BT_BACKWARD) != 0U) {
     driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
   }
+  driveTarget = Clamp(driveTarget, DRIVE_MAX_TILT_DEG);
 
   float turnTarget = 0.0f;
   if ((flags & BT_LEFT) != 0U) {
@@ -511,12 +539,13 @@ static void Bluetooth_Update(float dt, float angle, float rate,
       speedBackoff = 0.0f;
     }
     float effectiveTarget = driveTarget + speedBackoff;
-    if (driveTarget > 0.0f && effectiveTarget < 0.25f) {
-      effectiveTarget = 0.25f;
-    } else if (driveTarget < 0.0f && effectiveTarget > -0.25f) {
-      effectiveTarget = -0.25f;
+    float minimumTilt = fminf(fabsf(driveTarget), DRIVE_MIN_TILT_DEG);
+    if (driveTarget > 0.0f && effectiveTarget < minimumTilt) {
+      effectiveTarget = minimumTilt;
+    } else if (driveTarget < 0.0f && effectiveTarget > -minimumTilt) {
+      effectiveTarget = -minimumTilt;
     }
-    float tiltRate = backward ? DRIVE_BACK_TILT_RATE : DRIVE_TILT_RATE;
+    float tiltRate = backward ? DRIVE_BACK_TILT_RATE : DRIVE_FWD_TILT_RATE;
     nghiengDieuKhien =
         Clamp(Approach(nghiengDieuKhien, effectiveTarget, tiltRate * dt),
               DRIVE_MAX_TILT_DEG);
@@ -562,7 +591,8 @@ static void Bluetooth_Receive(uint8_t data) {
     data -= 'a' - 'A';
   }
 
-  if (Bluetooth_CommandFlags(data) == 0U) {
+  uint8_t flags = Bluetooth_CommandFlags(data);
+  if (flags == 0U) {
     return;
   }
 
@@ -570,6 +600,14 @@ static void Bluetooth_Receive(uint8_t data) {
   uint32_t now = HAL_GetTick();
   lastBluetoothRxMs = now;
   if (trangThai == BALANCE_RUNNING) {
+    uint8_t direction = flags & BT_DRIVE_MASK;
+    uint8_t previousDirection =
+        Bluetooth_CommandFlags((uint8_t)lenhBluetooth) & BT_DRIVE_MASK;
+    if (direction != 0U && (direction != previousDirection ||
+                            now - lastBluetoothMs >= BT_TIMEOUT_MS)) {
+      // Gói lặp cùng hướng duy trì kết nối và giữ nguyên mốc bắt đầu.
+      btDriveStartedMs = now;
+    }
     lastBluetoothMs = now;
     lenhBluetooth = (char)data;
   }
