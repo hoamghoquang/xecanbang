@@ -45,7 +45,7 @@ typedef enum {
 #define RELEASE_ANGLE_DEG 0.1f
 #define TWO_WHEEL_ANGLE_DEG 2.5f
 #define FALL_ANGLE_DEG                                                         \
-  25.0f // Lệch quá ngưỡng này -> tạm nghỉ rồi bật dậy bằng PID
+  10.0f // Lệch quá ngưỡng này -> tạm nghỉ rồi bật dậy bằng PID
 #define PAUSE_DURATION_MS                                                      \
   600U // Thời gian chờ xe nằm yên trước khi bật dậy (ms)
 #define WHEEL_SWITCH_MS 100U
@@ -131,18 +131,15 @@ typedef enum {
 #define BT_BAUD_RATE 9600U
 #define BT_TIMEOUT_MS                                                          \
   250U // Lệnh quá 250ms không còn mới -> bỏ qua ngay (realtime)
-#define DRIVE_TILT_DEG                                                         \
-  2.0f // Góc dịch tiến/lùi so với góc cân bằng (±2.0°)
+#define DRIVE_TILT_DEG 2.0f  // Góc dịch tiến/lùi so với góc cân bằng (±2.0°)
 #define DRIVE_TILT_RATE 7.5f // Tốc độ dịch góc êm (độ/giây)
 #define DRIVE_SIGN -1.0f
-#define TURN_PWM_MAX                                                           \
-  70.0f // Lực quẹo trái/phải (7%/bánh)
+#define TURN_PWM_MAX 70.0f // Lực quẹo trái/phải (7%/bánh)
 #define TURN_PWM_RATE 500.0f
 #define TURN_SIGN -1.0f
 #define DRIVE_ABORT_ANGLE 12.0f
 #define DRIVE_ABORT_RATE 220.0f
-#define BALANCE_PWM_LIMIT                                                      \
-  850 // Trần công suất cân bằng (85%, chống sụt áp pin)
+#define BALANCE_PWM_LIMIT 850 // Trần công suất cân bằng (85%, chống sụt áp pin)
 #define BALANCE_RESERVE_PWM 750.0f
 
 // LED báo kết nối Bluetooth trên PC13 (Blue Pill: mức LOW là SÁNG, HIGH là TẮT)
