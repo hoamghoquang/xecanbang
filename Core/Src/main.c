@@ -47,7 +47,7 @@ typedef enum {
 #define FALL_ANGLE_DEG                                                         \
   25.0f // Lệch quá ngưỡng này -> tạm nghỉ rồi bật dậy bằng PID
 #define PAUSE_DURATION_MS                                                      \
-  1000U // Thời gian chờ xe nằm yên trước khi bật dậy (ms)
+  600U // Thời gian chờ xe nằm yên trước khi bật dậy (ms)
 #define WHEEL_SWITCH_MS 100U
 
 #define MOTOR_LIMIT 1000
@@ -80,12 +80,12 @@ typedef enum {
 #error "Wait and standup timeout durations must be positive"
 #endif
 
-// PID một bánh (lệch < TWO_WHEEL_ANGLE_DEG) - khớp lực với bộ 2 bánh (~2x)
+// PID một bánh (lệch < TWO_WHEEL_ANGLE_DEG) - giữ nguyên
 #define KP_ONE 90.0f
 #define KI_ONE 0.0f
 #define KD_ONE 3.8f
 
-// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG & lúc đang lái)
+// PID hai bánh (lệch từ TWO_WHEEL_ANGLE_DEG đến FALL_ANGLE_DEG, quẹo & cứu ngã)
 #define KP_TWO 50.0f
 #define KI_TWO 0.0f
 #define KD_TWO 2.5f
@@ -126,46 +126,23 @@ typedef enum {
 #define MPU_GYRO_SCALE 65.5f
 
 // Điều khiển Bluetooth (HC-05: TXD -> PA3, RXD -> PA2, 9600 baud)
+// Bấm Tiến/Lùi chỉ cộng/trừ đúng ±2.0° vào góc cân bằng để xe tự lăn theo đúng
+// bộ cân bằng hiện tại (vẫn giữ A/D quẹo, Z/Y ngắt motor).
 #define BT_BAUD_RATE 9600U
 #define BT_TIMEOUT_MS                                                          \
   250U // Lệnh quá 250ms không còn mới -> bỏ qua ngay (realtime)
-#define DRIVE_FWD_TILT_DEG                                                     \
-  1.6f // Góc nghiêng siêu nhỏ khi chạy tiến để an toàn tối đa
-#define DRIVE_BACK_TILT_DEG                                                    \
-  1.6f // Góc nghiêng siêu nhỏ khi chạy lùi để an toàn tối đa
-#define DRIVE_MAX_TILT_DEG                                                     \
-  2.2f // Ngưỡng góc max 2.2°: vượt quá tăng lực kéo về ngay
-#define DRIVE_OVER_TILT_KP                                                     \
-  28.0f // Lực bù êm (giảm giật) kéo góc nghiêng về dưới 2.2° khi vượt ngưỡng
-#define DRIVE_TILT_RATE 5.5f // Tốc độ đổi góc êm hơn để không bị giật khi chạy
-#define DRIVE_BACK_TILT_RATE 5.5f // Tốc độ đổi góc êm hơn khi lùi
-#define DRIVE_SPEED_DAMP_DEG                                                   \
-  0.0045f // Tự hạ góc nghiêng mạnh hơn khi bánh đã có tốc độ -> đi đều, hết
-          // trôi
-#define DRIVE_MAX_SPEED_BACKOFF 1.4f // Mức hạ góc tối đa khi đang chạy
-#define DRIVE_BRAKE_TILT_DEG                                                   \
-  2.0f // Nghiêng ngược gọn 2° khi thả nút để gồng phanh về thẳng không bị lật
-#define DRIVE_BRAKE_MS 150U // Thời gian gồng phanh tối đa khi thả nút (ms)
-#define DRIVE_BRAKE_EXIT_DEG                                                   \
-  0.5f // Nhả phanh khi thân xe đã ngả ngược qua 0° được 0.5° để triệt tiêu đà
-#define KP_BRAKE 65.0f // Lực gồng 2 bánh chắc, gọn lúc vừa thả nút
-#define KD_BRAKE 3.2f  // Lực hãm đà khi gồng để không bật ngã ngược
-#define DRIVE_WHEEL_SWITCH_MS                                                  \
-  15U // Đổi luân phiên trái/phải mỗi 15ms khi di chuyển (từng bánh 1)
-#define DRIVE_TWO_WHEEL_ANGLE_DEG                                              \
-  5.0f // Tránh nhảy qua lại 1/2 bánh gây giật lúc lái; quá 5° gọi 2 bánh cứu
-       // ngã
+#define DRIVE_TILT_DEG                                                         \
+  2.0f // Góc dịch tiến/lùi so với góc cân bằng (±2.0°)
+#define DRIVE_TILT_RATE 7.5f // Tốc độ dịch góc êm (độ/giây)
 #define DRIVE_SIGN -1.0f
 #define TURN_PWM_MAX                                                           \
-  70.0f // Giảm lực quẹo trái/phải (7%/bánh) để quẹo êm, đỡ lố
-#define TURN_PWM_RATE 500.0f // Tăng giảm lực quẹo mượt hơn, không giật đầu xe
+  70.0f // Lực quẹo trái/phải (7%/bánh)
+#define TURN_PWM_RATE 500.0f
 #define TURN_SIGN -1.0f
 #define DRIVE_ABORT_ANGLE 12.0f
 #define DRIVE_ABORT_RATE 220.0f
-#define DRIVE_PWM_LIMIT                                                        \
-  700 // Trần 1 bánh khi lái (70% = 35% tổng 2 bánh, đủ lực hãm không bị trôi)
 #define BALANCE_PWM_LIMIT                                                      \
-  850 // Trần công suất gồng phanh / cứu ngã 2 bánh (85%, chống sụt áp pin)
+  850 // Trần công suất cân bằng (85%, chống sụt áp pin)
 #define BALANCE_RESERVE_PWM 750.0f
 
 // LED báo kết nối Bluetooth trên PC13 (Blue Pill: mức LOW là SÁNG, HIGH là TẮT)
@@ -216,6 +193,7 @@ volatile uint32_t lastBluetoothMs;
 volatile uint32_t lastBluetoothRxMs;
 volatile uint32_t soLenhBluetoothHopLe;
 volatile uint8_t daKetNoiBluetooth;
+volatile uint8_t tatDongCo = 0U;
 volatile float gocDat = BALANCE_TRIM_DEG;
 volatile float buGocTuDong = 0.0f;
 volatile float nghiengDieuKhien;
@@ -242,8 +220,6 @@ static bool btWasConnected;
 static bool btLedOn;
 static uint32_t btLedLastMs;
 static uint32_t btConnectedSinceMs;
-static int8_t btBrakeDir;
-static uint32_t btBrakeSinceMs;
 static float idleSpeedPwm;
 /* USER CODE END PV */
 
@@ -336,13 +312,12 @@ static void UpdateCorrectionSide(float error) {
   correctionSide = side;
 }
 
-static void Motor_Set(int16_t common, int16_t turn, bool useTwoWheels,
-                      uint32_t switchMs) {
+static void Motor_Set(int16_t common, int16_t turn, bool useTwoWheels) {
   // Đổi lượt theo thời gian, không chặn vòng PID 5 ms.
   uint32_t now = HAL_GetTick();
-  uint32_t periods = (now - lastWheelSwitchMs) / switchMs;
+  uint32_t periods = (now - lastWheelSwitchMs) / WHEEL_SWITCH_MS;
   if (periods > 0U) {
-    lastWheelSwitchMs += periods * switchMs;
+    lastWheelSwitchMs += periods * WHEEL_SWITCH_MS;
     if ((periods & 1U) != 0U) {
       balanceWithLeft = !balanceWithLeft;
     }
@@ -444,7 +419,6 @@ static void Bluetooth_Clear(void) {
 
   nghiengDieuKhien = 0.0f;
   lenhQuay = 0.0f;
-  btBrakeDir = 0;
   gocDat = WrapAngle(BALANCE_TRIM_DEG + buGocTuDong);
 }
 
@@ -479,10 +453,10 @@ static void Bluetooth_Update(float dt, float angle, float rate,
   if (now - receivedMs < BT_TIMEOUT_MS) {
     switch (command) {
     case 'F':
-      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
       break;
     case 'B':
-      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
       break;
     case 'L':
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
@@ -491,19 +465,19 @@ static void Bluetooth_Update(float dt, float angle, float rate,
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'G':
-      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'I':
-      driveTarget = DRIVE_SIGN * DRIVE_FWD_TILT_DEG;
+      driveTarget = DRIVE_SIGN * DRIVE_TILT_DEG;
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'H':
-      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
       turnTarget = -TURN_SIGN * TURN_PWM_MAX;
       break;
     case 'J':
-      driveTarget = -DRIVE_SIGN * DRIVE_BACK_TILT_DEG;
+      driveTarget = -DRIVE_SIGN * DRIVE_TILT_DEG;
       turnTarget = TURN_SIGN * TURN_PWM_MAX;
       break;
     default:
@@ -514,51 +488,18 @@ static void Bluetooth_Update(float dt, float angle, float rate,
   lenhQuay = Approach(lenhQuay, turnTarget, TURN_PWM_RATE * dt);
 
   if (driveTarget != 0.0f) {
-    btBrakeDir = 0;
-    // Tự hạ nhẹ góc nghiêng khi bánh đã có tốc độ -> chạy đều, không trôi giật.
-    float speedBackoff =
-        Clamp(CONTROL_SIGN * DRIVE_SPEED_DAMP_DEG * idleSpeedPwm,
-              DRIVE_MAX_SPEED_BACKOFF);
-    if (driveTarget * speedBackoff > 0.0f) {
-      speedBackoff = 0.0f;
-    }
-    float effectiveTarget = driveTarget + speedBackoff;
-    if (driveTarget > 0.0f && effectiveTarget < 0.25f) {
-      effectiveTarget = 0.25f;
-    } else if (driveTarget < 0.0f && effectiveTarget > -0.25f) {
-      effectiveTarget = -0.25f;
-    }
-    float tiltRate = (command == 'B' || command == 'H' || command == 'J')
-                         ? DRIVE_BACK_TILT_RATE
-                         : DRIVE_TILT_RATE;
+    // Chỉ dịch góc đặt sang ±2.0° quanh góc cân bằng để xe tự lăn theo đúng
+    // bộ cân bằng hiện tại.
     nghiengDieuKhien =
-        Clamp(Approach(nghiengDieuKhien, effectiveTarget, tiltRate * dt),
-              DRIVE_MAX_TILT_DEG);
+        Clamp(Approach(nghiengDieuKhien, driveTarget, DRIVE_TILT_RATE * dt),
+              DRIVE_TILT_DEG);
     gocDat = WrapAngle(BALANCE_TRIM_DEG + buGocTuDong + nghiengDieuKhien);
     return;
   }
 
-  // Vừa thả nút chạy thẳng -> gồng phanh ngược góc ngay lập tức để về cân bằng
-  // liền.
-  if (btBrakeDir == 0 && fabsf(nghiengDieuKhien) >= 0.2f) {
-    btBrakeDir = nghiengDieuKhien > 0.0f ? -1 : 1;
-    btBrakeSinceMs = now;
-  }
+  // Không bấm Tiến/Lùi -> trả về đúng cân bằng đứng yên + chống trôi như cũ.
   nghiengDieuKhien = 0.0f;
-
   float trimAngle = WrapAngle(BALANCE_TRIM_DEG + buGocTuDong);
-
-  if (btBrakeDir != 0) {
-    float signedTilt = (float)btBrakeDir * WrapAngle(angle - trimAngle);
-    if ((now - btBrakeSinceMs) >= DRIVE_BRAKE_MS ||
-        signedTilt >= DRIVE_BRAKE_EXIT_DEG) {
-      btBrakeDir = 0;
-      gocDat = trimAngle;
-    } else {
-      gocDat = WrapAngle(trimAngle + (float)btBrakeDir * DRIVE_BRAKE_TILT_DEG);
-    }
-    return;
-  }
 
   // Đứng yên: phanh chống trôi dịu + tự bù lệch góc nhỏ để xe đứng yên tại chỗ.
   float signedSpeed = CONTROL_SIGN * idleSpeedPwm;
@@ -593,6 +534,18 @@ static void Bluetooth_Receive(uint8_t data) {
       lastBluetoothMs = lastBluetoothRxMs;
       lenhBluetooth = (char)data;
     }
+    break;
+  case 'Z':
+    ++soLenhBluetoothHopLe;
+    lastBluetoothRxMs = HAL_GetTick();
+    tatDongCo = 1U;
+    lenhBluetooth = 'S';
+    break;
+  case 'Y':
+    ++soLenhBluetoothHopLe;
+    lastBluetoothRxMs = HAL_GetTick();
+    tatDongCo = 0U;
+    lenhBluetooth = 'S';
     break;
   default:
     break;
@@ -848,6 +801,18 @@ static bool Balance_Update(float dt) {
   gocX = angle;
   tocDoGocX = rate;
 
+  if (tatDongCo != 0U) {
+    Motor_Stop();
+    Bluetooth_Clear();
+    integralPWM = 0.0f;
+    standupIntegral = 0.0f;
+    correctionSide = 0;
+    thoiGianDungMs = 0U;
+    trangThai = BALANCE_PAUSED;
+    pausedSinceMs = HAL_GetTick();
+    return true;
+  }
+
   if (!Balance_CanDrive(HAL_GetTick(), dt, angle, rate)) {
     return true;
   }
@@ -861,46 +826,27 @@ static bool Balance_Update(float dt) {
   float error = WrapAngle(gocDat - angle);
   UpdateCorrectionSide(error);
 
-  if (correctionSide == 0 && fabsf(nghiengDieuKhien) < 0.1f &&
-      btBrakeDir == 0) {
+  if (correctionSide == 0 && fabsf(nghiengDieuKhien) < 0.1f) {
     integralPWM = 0.0f;
     idleSpeedPwm += (dt / (IDLE_SPEED_TAU_S + dt)) * (0.0f - idleSpeedPwm);
     int16_t idleTurn = (int16_t)lroundf(lenhQuay);
-    Motor_Set(0, idleTurn, idleTurn != 0, WHEEL_SWITCH_MS);
+    Motor_Set(0, idleTurn, idleTurn != 0);
     return true;
   }
 
-  // Khi đang di chuyển, nếu góc nghiêng thực tế vượt quá DRIVE_MAX_TILT_DEG
-  // thì cộng thêm lực giữ để ép duy trì dưới góc max đó.
-  float overTilt = 0.0f;
-  if (fabsf(nghiengDieuKhien) >= 0.1f) {
-    float tilt = WrapAngle(angle - BALANCE_TRIM_DEG);
-    if (tilt > DRIVE_MAX_TILT_DEG) {
-      overTilt = DRIVE_MAX_TILT_DEG - tilt;
-    } else if (tilt < -DRIVE_MAX_TILT_DEG) {
-      overTilt = -DRIVE_MAX_TILT_DEG - tilt;
-    }
-  }
-
-  // Khi chạy thẳng/lùi: chạy luân phiên từng bánh nhanh (15ms) giống cân bằng;
-  // khi vừa thả nút (gồng phanh), đang quẹo (L/R), hoặc lệch lớn -> bật ngay 2
-  // bánh.
-  bool driving = fabsf(nghiengDieuKhien) >= 0.1f;
-  bool braking = btBrakeDir != 0;
+  // Dùng chung 100% bộ cân bằng hiện tại (1 bánh 100ms khi lệch < 2.5°, 2 bánh
+  // khi lệch >= 2.5° hoặc đang quẹo A/D) cho cả đứng yên lẫn chạy ±2°.
   bool turning = fabsf(lenhQuay) >= 0.5f;
-  float twoWheelAngle =
-      driving ? DRIVE_TWO_WHEEL_ANGLE_DEG : TWO_WHEEL_ANGLE_DEG;
-  bool two = turning || braking || (fabsf(error) >= twoWheelAngle);
-  float kp = braking ? KP_BRAKE : (two ? KP_TWO : KP_ONE);
+  bool two = turning || (fabsf(error) >= TWO_WHEEL_ANGLE_DEG);
+  float kp = two ? KP_TWO : KP_ONE;
   float ki = two ? KI_TWO : KI_ONE;
-  float kd = braking ? KD_BRAKE : (two ? KD_TWO : KD_ONE);
+  float kd = two ? KD_TWO : KD_ONE;
 
-  float pd = kp * error + DRIVE_OVER_TILT_KP * overTilt - kd * rate;
+  float pd = kp * error - kd * rate;
   float nextIntegral = Clamp(integralPWM + ki * error * dt, INTEGRAL_LIMIT);
   float nextPWM = pd + nextIntegral;
 
-  float pwmLimit =
-      (driving && !two) ? (float)DRIVE_PWM_LIMIT : (float)BALANCE_PWM_LIMIT;
+  const float pwmLimit = (float)BALANCE_PWM_LIMIT;
 
   if (fabsf(nextPWM) <= pwmLimit || nextPWM * error < 0.0f) {
     integralPWM = nextIntegral;
@@ -914,8 +860,7 @@ static bool Balance_Update(float dt) {
   float turnRoom = pwmLimit - fabsf((float)command);
   int16_t turn = (int16_t)lroundf(Clamp(lenhQuay, turnRoom));
 
-  uint32_t switchMs = driving ? DRIVE_WHEEL_SWITCH_MS : WHEEL_SWITCH_MS;
-  Motor_Set(command, turn, two || turn != 0, switchMs);
+  Motor_Set(command, turn, two || turn != 0);
   return true;
 }
 /* USER CODE END 0 */
