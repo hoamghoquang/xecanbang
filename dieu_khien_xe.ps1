@@ -18,6 +18,7 @@ if ([string]::IsNullOrWhiteSpace($PortName) -or $PortName -ieq "AUTO") {
 
 Add-Type -TypeDefinition @'
 using System;
+using System.Diagnostics;
 using System.IO.Ports;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -44,15 +45,21 @@ public static class BtController {
     return sp;
   }
 
+  private static string CleanMsg(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    return s.Replace("\r", " ").Replace("\n", " ").Trim();
+  }
+
   public static void Run(string portName, int baud) {
     running = true;
     currentCmd = 'S';
     statusMsg = "Dang ket noi " + portName + "...";
+    var clock = Stopwatch.StartNew();
 
     var txThread = new Thread(() => {
       SerialPort sp = null;
       char lastSent = '\0';
-      long lastSentTick = 0;
+      long lastSentMs = -1000;
       int errCount = 0;
 
       while (running) {
@@ -61,26 +68,28 @@ public static class BtController {
           try {
             sp = OpenPort(portName, baud);
             Thread.Sleep(200);
+            try { sp.DiscardOutBuffer(); sp.DiscardInBuffer(); } catch {}
             errCount = 0;
             lastSent = '\0';
+            lastSentMs = -1000;
             statusMsg = "Da ket noi " + portName + " (OK)";
           } catch (Exception ex) {
-            statusMsg = "Cho ket noi " + portName + " (" + ex.Message + ")";
+            statusMsg = "Cho ket noi " + portName + " (" + CleanMsg(ex.Message) + ")";
             try { if (sp != null) sp.Dispose(); } catch {}
             sp = null;
-            Thread.Sleep(800);
+            Thread.Sleep(1200);
             continue;
           }
         }
 
         char cmd = currentCmd;
-        long now = Environment.TickCount;
-        if (cmd != lastSent || (now - lastSentTick) >= 100) {
+        long nowMs = clock.ElapsedMilliseconds;
+        if (cmd != lastSent || (nowMs - lastSentMs) >= 50) {
           try {
             byte[] buf = new byte[] { (byte)cmd };
             sp.Write(buf, 0, 1);
             lastSent = cmd;
-            lastSentTick = now;
+            lastSentMs = nowMs;
             errCount = 0;
           } catch {
             errCount++;
@@ -89,7 +98,7 @@ public static class BtController {
               try { if (sp != null && sp.IsOpen) sp.Close(); } catch {}
               try { if (sp != null) sp.Dispose(); } catch {}
               sp = null;
-              Thread.Sleep(400);
+              Thread.Sleep(600);
               continue;
             }
           }
@@ -105,10 +114,10 @@ public static class BtController {
     txThread.IsBackground = true;
     txThread.Start();
 
-    Console.WriteLine("Giu W=Tien, S=Lui, A=Trai, D=Phai | Z=Ngat motor | Y=Bat lai motor | Q/ESC=Thoat");
+    Console.WriteLine("Giu W/S/A/D hoac Mui ten | Space=Dung | Z=Ngat motor | Y=Bat lai motor | Q/ESC=Thoat");
     string lastLine = "";
     bool motorKilled = false;
-    long unlockUntilTick = 0;
+    long unlockUntilMs = 0;
 
     while (running) {
       if (IsDown(0x51) || IsDown(0x1B)) { // Q or ESC
@@ -116,23 +125,25 @@ public static class BtController {
         break;
       }
 
+      long nowMs = clock.ElapsedMilliseconds;
       if (IsDown(0x5A)) { // Z = Ngat motor
         motorKilled = true;
       } else if (IsDown(0x59)) { // Y = Bat lai motor
-        if (motorKilled) {
-          motorKilled = false;
-          unlockUntilTick = Environment.TickCount + 250;
-        }
+        motorKilled = false;
+        unlockUntilMs = nowMs + 250;
       }
 
-      bool w = IsDown(0x57);
-      bool s = IsDown(0x53);
-      bool a = IsDown(0x41);
-      bool d = IsDown(0x44);
+      bool stopKey = IsDown(0x20); // Space
+      bool w = !stopKey && (IsDown(0x57) || IsDown(0x26)); // W or Up
+      bool s = !stopKey && (IsDown(0x53) || IsDown(0x28)); // S or Down
+      bool a = !stopKey && (IsDown(0x41) || IsDown(0x25)); // A or Left
+      bool d = !stopKey && (IsDown(0x44) || IsDown(0x27)); // D or Right
+      if (w && s) { w = false; s = false; }
+      if (a && d) { a = false; d = false; }
 
       char c;
       if (motorKilled) c = 'Z';
-      else if (Environment.TickCount < unlockUntilTick) c = 'Y';
+      else if (nowMs < unlockUntilMs) c = 'Y';
       else if (w && a) c = 'G';
       else if (w && d) c = 'I';
       else if (s && a) c = 'H';
